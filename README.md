@@ -1,0 +1,97 @@
+# realtime-body-tracking
+
+Real-time webcam body tracking (markerless mocap) for up to 4 people on the device, by Partii (https://partii.games), the place to make games together.
+
+MoveNet MultiPose on [burn](https://burn.dev), GPU (wgpu: Metal,
+Vulkan, DX12, WebGPU) or CPU (flex), with stable tracking ids and One Euro smoothing. Frames in, joints out; images
+never leave the process.
+
+Open source so anyone can use it: burn (deep learning in Rust) on webgpu/wgpu, MoveNet MultiPose, BlazePose next.
+
+## Use
+
+```rust
+use realtime_body_tracking::native::{files, Frame, PixelFormat, Pose, PoseOpts};
+
+// The host downloads each file in files() (name, sha256, size) and refuses any other bytes.
+let mut pose = pollster::block_on(Pose::new(&spec_json, &weights, PoseOpts::default()))?;   // Auto: GPU, else CPU
+println!("{:?}", pose.info());   // backend, input side, warm-up timing
+
+let f = Frame { px: &bgra, format: PixelFormat::Bgra8, width: 1280, height: 720, stride: 1280 * 4, t_ms, mirror: true };
+let out = pollster::block_on(pose.frame(&f))?;   // PoseFrame { people: [Person { id, score, joints: [[x, y, conf]; 17] }], ms, .. }
+let json = Pose::to_json(&out);   // what games get
+```
+
+- `PoseOpts { backend: Auto | Gpu | Cpu, side (0 = auto), min_score, warmup, max_people (default 4) }`.
+- Joints: COCO-17 (`skeleton::NAMES`), x and y in 0..1 of the frame, y down, with a confidence. Ids stay with
+  a person while they're in view.
+- `capture` (feature `camera`, macOS/iOS): `Camera::start(Facing::Front, w, h)` or `Camera::from_video(path)`, a
+  newest-frame mailbox (late frames are dropped, not queued), `next(timeout)`, `recycle`, `stop`.
+- 3D (feature `blaze`): `pose.load_blaze(&spec, &weights)?`, then `pose.world(&frame, &out.people).await?` gives one
+  `Option<Body3D>` per person (same order and ids): 33 BlazePose landmarks in metres, hip-centred, +x right, +y up,
+  +z toward the camera, with visibility and image landmarks; all people in one batched forward. Weights:
+  MediaPipe Pose Landmarker (Apache-2.0, see NOTICE), converted by tools/blaze_export.sh.
+- `drive`: body-drive helpers (run in place, coarse head yaw, hands relative to the shoulders).
+
+## Try it
+
+```sh
+cargo run --release --example quickstart -- <model dir> photo.png   # prints the people as JSON
+```
+
+## The model files
+Two files (sizes and sha256 in `native::files()`): `movenet_mp.spec.json` (the op list) and
+`movenet_mp.safetensors` (18.9 MB). Download them from Partii's model host (each URL is pinned by its sha256):
+
+| File | sha256 | Bytes |
+|---|---|---|
+| [movenet_mp.safetensors](https://api.partii.games/v1/ai/body-tracking/2987df63dcfced0b57a18fb92ca3bd1bc684b1642bc230c53669f9af7f03aceb/movenet_mp.safetensors) | `2987df63dcfced0b57a18fb92ca3bd1bc684b1642bc230c53669f9af7f03aceb` | 18,909,080 |
+| [movenet_mp.spec.json](https://api.partii.games/v1/ai/body-tracking/0ec9bfce8dd8bd780e7689a18302a4d428fd3a4cbc8e7b607ad314af450edc90/movenet_mp.spec.json) | `0ec9bfce8dd8bd780e7689a18302a4d428fd3a4cbc8e7b607ad314af450edc90` | 20,902 |
+
+On Apple devices (feature `coreml`), the Core ML models run on the Neural Engine and leave the GPU to the game.
+They are the same weights converted by `tools/coreml_ane.py pack` (reproducible: the same inputs give the same bytes),
+one uncompressed zip per .mlpackage (`native::coreml_files()`), hosted the same way. After checking a zip's sha256,
+`unpack::unpack_zip_file(zip, cache_dir)` unpacks it once (safe paths only, atomic) and returns the .mlpackage path:
+
+| File | sha256 | Bytes |
+|---|---|---|
+| [movenet_mp.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/9b8e9f680c0ba1b59fd1fbd38d0ef3d8dc294a4b9762bb2f335e6ae6e5b5e59b/movenet_mp.mlpackage.zip) | `9b8e9f680c0ba1b59fd1fbd38d0ef3d8dc294a4b9762bb2f335e6ae6e5b5e59b` | 9,592,462 |
+| [face_b1.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/87cef5c5c8862b548903b9629083b0d433b2b7b7cf687074bad0078f30efe5ad/face_b1.mlpackage.zip) | `87cef5c5c8862b548903b9629083b0d433b2b7b7cf687074bad0078f30efe5ad` | 2,607,762 |
+| [face_b4.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/f4dc000e49a67e3b9829434427b6ed02d860d752b4a785524947ac5fa2e763de/face_b4.mlpackage.zip) | `f4dc000e49a67e3b9829434427b6ed02d860d752b4a785524947ac5fa2e763de` | 2,607,762 |
+| [blaze_lite_b1.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/ab150ee10551e735dbda9fd1f881958c2a41608787f8784d524260b1e9bfac73/blaze_lite_b1.mlpackage.zip) | `ab150ee10551e735dbda9fd1f881958c2a41608787f8784d524260b1e9bfac73` | 2,789,890 |
+| [blaze_lite_b4.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/eb3c6c1071f0c08e3c43353c3c6c4bd48ed6a979739ab9f07d58d6ddbc5e0823/blaze_lite_b4.mlpackage.zip) | `eb3c6c1071f0c08e3c43353c3c6c4bd48ed6a979739ab9f07d58d6ddbc5e0823` | 2,789,890 |
+
+Or make them yourself from Google's MoveNet MultiPose Lightning (Apache-2.0) with `tools/export.sh` (Python via uv:
+TFLite to ONNX to spec + safetensors). Check the sha256 either way.
+
+## Licence
+MIT OR Apache-2.0, at your option (LICENSE-MIT, LICENSE-APACHE). The model weights are separate downloads with their
+own licences: see NOTICE.
+
+**Intended use.** Tracking players' bodies and head angles for games, AR and entertainment. Not for face recognition
+or identification, surveillance, or life-critical decisions: the model cards (MoveNet, BlazePose GHUM 3D, MediaPipe
+FaceMesh) rule those out. The face model is used for head angles only; this crate never computes or stores face
+descriptors.
+
+## Speed
+Per frame (resize + model + decode + tracking + smoothing, 1280x720 BGRA in), `examples/pose_raw.rs`, p50 / p90 ms.
+"Line-up" is four players side by side; the cost doesn't depend on how many people are in view.
+
+| Device | Backend | Side | 1 person | line-up |
+|---|---|---|---|---|
+| RTX 3090 (driver 580) | wgpu Vulkan | 256 | 10.4 / 11.9 | 13.4 / 14.2 * |
+| RTX 3090 | wgpu Vulkan | 192 | 10.5 / 11.6 | 10.6 / 11.8 |
+| RTX 4090 (driver 595) | wgpu Vulkan | 256 | 15.6 / 20.1 | 14.9 / 18.1 |
+| RTX 4090 | wgpu Vulkan | 192 | 12.6 / 17.2 | 12.2 / 15.5 |
+| Apple M5 | wgpu Metal | 256 | 15 | |
+| Threadripper PRO 5975WX, 13 threads | CPU (flex) | 192 | 30.9 / 40.3 | |
+| EPYC 7452, 8 threads | CPU (flex) | 192 | 50.7 / 59.8 | 57.9 / 65.7 |
+
+\* a different 3090 host (EPYC 7452) from the 1-person row (Threadripper). On a desktop GPU the frame is bound by
+kernel dispatch and readback on the host CPU, not GPU compute: 192 and 256 cost about the same, and the 4090 hosts were
+no faster than the 3090s.
+
+GPU API off Apple: Vulkan (Windows: Vulkan, then DX12), never OpenGL; `BODY_TRACKING_GPU_API=vulkan|dx12` pins one.
+wgpu's GL path loads libEGL, and with NVIDIA's driver the process then aborts at exit (libGLX_nvidia's destructor
+frees through libEGL's `eglReleaseThread`). On Linux the NVIDIA Vulkan driver needs `libvulkan1 libx11-6 libxext6
+libgl1` (libX11, libXext, libglvnd).

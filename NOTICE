@@ -1,0 +1,38 @@
+realtime-body-tracking
+Copyright (c) 2026 Partii Games LLC. Licensed under MIT OR Apache-2.0, at your option (LICENSE-MIT, LICENSE-APACHE).
+
+Model weights are NOT part of this crate. The host downloads them on demand and checks each one's sha256 against
+native::files(). Their sources and licences:
+
+- MoveNet MultiPose Lightning (Google), converted to safetensors (movenet_mp.safetensors + movenet_mp.spec.json).
+  Apache-2.0. Source: https://www.kaggle.com/models/google/movenet (formerly tfhub.dev/google/movenet/multipose/lightning).
+  Model card: https://storage.googleapis.com/movenet/MoveNet.MultiPose%20Model%20Card.pdf
+- MediaPipe Face Landmarker (Google), feature `face`: the face landmark net (MediaPipe FaceMesh, 478 landmarks).
+  Apache-2.0 per its model card ("LICENSED UNDER Apache License, Version 2.0"):
+  https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Face%20Mesh%20V2.pdf
+  https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker
+  Canonical face mesh (src/face_canonical.rs) from https://github.com/google-ai-edge/mediapipe (Apache-2.0).
+  Intended use per the model card: AR and entertainment. Out of scope: face recognition, identification and
+  surveillance. This crate outputs head angles only, never face descriptors.
+
+- MediaPipe Pose Landmarker (BlazePose GHUM 3D; Google), feature `blaze`: the pose_landmarks_detector net of
+  pose_landmarker_lite / _full / _heavy.task, converted to safetensors by tools/blaze_export.py
+  (blaze_<variant>.safetensors + blaze_<variant>.spec.json; the segmentation and heatmap heads are dropped).
+  Licence, verbatim from the model card "MediaPipe BlazePose GHUM 3D" (April 16, 2021), page 2:
+  "LICENSED UNDER Apache License, Version 2.0".
+  Model card: https://storage.googleapis.com/mediapipe-assets/Model%20Card%20BlazePose%20GHUM%203D.pdf
+  Source: https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_{lite,full,heavy}/float16/latest/
+  (task sha256: lite 59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a,
+  full 4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad,
+  heavy 64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b).
+  The card says its depth (z) labels come from synthetic data fitted with Google's GHUM body model; it attaches no
+  other terms. Intended use per the card: single-person 3D pose for AR, fitness and entertainment (this crate runs it
+  on one person per crop). Out of scope per the card: metric-accurate depth, surveillance and identity recognition.
+
+- Core ML models (feature `coreml`, Apple): the SAME weights as above (MoveNet, the face landmark net, BlazePose),
+  converted to Core ML .mlpackage files by tools/coreml_ane.py (fp16, iOS 17 / macOS 14) and shipped as zips listed
+  in native::coreml_files(). Licence: that of the source weights (Apache-2.0). The converter, coremltools (Apple,
+  BSD-3-Clause, https://github.com/apple/coremltools), and PyTorch (BSD-3-Clause) are build tools only: no part of them
+  is in the converted files or in this crate.
+
+All weights listed here are cleared for commercial use. Non-commercial weights or data are never used.

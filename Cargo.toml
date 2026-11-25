@@ -1,0 +1,126 @@
+[package]
+name = "realtime-body-tracking"
+version = "0.1.0"
+edition = "2024"
+authors = ["Partii Games"]
+repository = "https://github.com/PartiiGames/realtime-body-tracking"
+homepage = "https://partii.games"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["mocap", "motion-capture", "pose-estimation", "webcam", "avatar"]
+categories = ["computer-vision", "multimedia::video", "science::robotics"]
+# The published package: code, docs, licences and the runnable example only (no internal tools).
+include = ["src/**", "build.rs", "examples/quickstart.rs", "README.md", "NOTICE", "LICENSE-MIT", "LICENSE-APACHE",
+           "tools/convert.py", "tools/convert.sh", "tools/export.py", "tools/export.sh",
+           "tools/blaze_export.py", "tools/blaze_export.sh", "tools/face_export.py", "tools/face_export.sh", "tools/coreml_ane.py"]
+description = "Real-time webcam body tracking (markerless mocap) for up to 4 people on the device: 2D and 3D joints, head angles and tracking ids; MoveNet MultiPose and BlazePose GHUM 3D on burn (Metal, Vulkan, DX12, WebGPU, CPU) or Core ML on the Apple Neural Engine."
+
+[lib]
+# cdylib: the browser build (feature web, wasm-pack / wasm-bindgen)
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# native camera (AVFoundation on macOS/iOS: src/apple/capture.m) and video-file frames: src/capture.rs
+camera = ["dep:cc"]
+default = ["gpu", "threads"]
+# flex on rayon threads (off for plain wasm32-wasip1)
+threads = ["burn/rayon"]
+# WebGPU / wgpu path (off for the wasip1 CPU bench)
+gpu = ["gpu-core", "burn/fusion"]
+# the wgpu path without burn's lazy fusion (every op launches at once): speed A/B only
+gpu-core = ["burn/wgpu", "burn/webgpu", "burn/extension", "dep:burn-cubecl", "dep:burn-wgpu"]
+# burn's wgpu kernels compiled to MSL (cubecl-wgpu msl). On macOS this is always on with the GPU (see the macOS
+# dependency table below); cubecl 0.11.4 has MSL on macOS only, not iOS.
+metal = ["gpu-core", "burn/metal"]
+# Code that calls the hand-written WGSL kernels of the PATCHED burn-cubecl (the fused depthwise conv, the fmm/dw
+# switches, launch counters). Upstream burn has none of them: off for the published crate; the workspace build turns
+# it on (with the patched burn-cubecl). Without it the fused-depthwise option is simply never taken.
+vendor-kernels = ["gpu-core"]
+# head pose per person (src/face.rs): MediaPipe face landmarks per crop + a canonical-face fit; Pose::load_face / heads
+face = []
+# 3D body joints per person (src/blaze.rs): MediaPipe Pose Landmarker (BlazePose GHUM 3D, Apache-2.0); Pose::load_blaze / world
+blaze = []
+# Core ML backend (Apple: macOS 14+ / iOS 17+): Backend::Ane, MoveNet, the face net and BlazePose on the Neural Engine
+coreml = ["dep:cc"]
+# internal modules public (doc-hidden) for this crate's own tests and benches; not a stable API
+internals = []
+# browser entry (src/web.rs, wasm32-unknown-unknown): Pose.load / run for the bench page and the pose Worker
+web = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures"]   # CPU (flex simd128) only; add "gpu" for the WebGPU build
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+
+[dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "flex", "simd"] }  # simd: gemm AVX2/FMA, simd128 in wasm (needs +simd128)
+burn-cubecl = { version = "=0.22.1", default-features = false, features = ["std", "template"], optional = true }
+burn-wgpu = { version = "=0.22.1", default-features = false, features = ["std", "template"], optional = true }
+serde_json = "1"
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+
+pollster = "0.4"
+
+# macOS: burn's GPU kernels compiled by cubecl straight to Metal Shading Language (cubecl-wgpu `msl`) instead of WGSL
+# through naga. cubecl decides per adapter (Metal 3 family and a canary compile) and falls back to WGSL. M5, MoveNet
+# 256: 14 -> 5 ms per frame, joints identical. cubecl 0.11.4 gates MSL to macOS, so iOS still runs WGSL.
+[target.'cfg(target_os = "macos")'.dependencies]
+burn-wgpu = { version = "=0.22.1", default-features = false, features = ["std", "template", "metal"], optional = true }
+
+# Browser wasm (the pose Worker): getrandom 0.4 (pulled in by burn's random init) needs its wasm_js backend on
+# wasm32-unknown-unknown (as addons/decide).
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[dev-dependencies]
+png = "0.18"
+
+[[example]]
+name = "quickstart"
+
+[[example]]
+name = "speed"
+required-features = ["internals"]
+
+[[example]]
+name = "bench"
+required-features = ["internals"]
+
+[[test]]
+name = "native"
+required-features = ["internals"]
+
+[[test]]
+name = "parity"
+required-features = ["internals"]
+
+[[test]]
+name = "dw"
+required-features = ["internals", "vendor-kernels"]
+
+[[example]]
+name = "face_bench"
+required-features = ["face", "internals"]
+
+[[example]]
+name = "blaze_bench"
+required-features = ["blaze", "internals"]
+
+[[example]]
+name = "blaze_clips"
+required-features = ["blaze"]
+
+[[test]]
+name = "face"
+required-features = ["face", "internals"]
+
+[[test]]
+name = "blaze"
+required-features = ["blaze", "internals"]
+
+[[example]]
+name = "gpu_split"
+required-features = ["internals", "gpu", "face", "camera"]
+
+[[example]]
+name = "ane_bench"
+required-features = ["internals", "camera", "face", "blaze", "coreml"]
