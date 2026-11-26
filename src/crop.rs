@@ -68,6 +68,61 @@ pub fn sample(px: &[u8], width: usize, height: usize, stride: usize, ri: usize, 
     }
 }
 
+/// As `sample`, but straight into float planes (R, G, B; each SIZE x SIZE; values 0..255, rounded exactly as `sample`
+/// rounds to u8, so a model sees the same numbers): the Core ML crop models' NCHW input with no u8 pass and no
+/// transpose. `planes` must hold 3 * SIZE * SIZE floats; it is overwritten (outside the frame = 0).
+pub fn sample_planes(px: &[u8], width: usize, height: usize, stride: usize, ri: usize, bi: usize, c: &Crop, planes: &mut [f32]) {
+    let p = SIZE * SIZE;
+    assert!(planes.len() >= 3 * p);
+    let (r_, rest) = planes.split_at_mut(p);
+    let (g_, b_) = rest.split_at_mut(p);
+    let s = c.side / SIZE as f32;
+    let (co, sn) = (c.theta.cos(), c.theta.sin());
+    let (dxu, dyu, dxv, dyv) = (co * s, sn * s, -sn * s, co * s);
+    let (w, h) = (width as f32, height as f32);
+    let half = SIZE as f32 * 0.5;
+    let g = |x: f32, y: f32, ci: usize| {
+        if x < 0.0 || y < 0.0 || x >= w || y >= h { 0.0 } else { px[y as usize * stride + x as usize * 4 + ci] as f32 }
+    };
+    for v in 0..SIZE {
+        let (du, dv) = (0.5 - half, v as f32 + 0.5 - half);
+        let (mut sx, mut sy) = (c.cx + dxu * du + dxv * dv - 0.5, c.cy + dyu * du + dyv * dv - 0.5);
+        let row = v * SIZE;
+        for u in 0..SIZE {
+            let o = row + u;
+            if sx < -1.0 || sy < -1.0 || sx > w || sy > h {
+                r_[o] = 0.0;
+                g_[o] = 0.0;
+                b_[o] = 0.0;
+            } else {
+                let (x0, y0) = (sx.floor(), sy.floor());
+                let (ax, ay) = (sx - x0, sy - y0);
+                if x0 >= 0.0 && y0 >= 0.0 && x0 + 1.0 < w && y0 + 1.0 < h {
+                    let p00 = y0 as usize * stride + x0 as usize * 4;
+                    let (p10, p01) = (p00 + 4, p00 + stride);
+                    let p11 = p01 + 4;
+                    let (w00, w10, w01, w11) = ((1.0 - ax) * (1.0 - ay), ax * (1.0 - ay), (1.0 - ax) * ay, ax * ay);
+                    let f = |ci: usize| ((px[p00 + ci] as f32 * w00 + px[p10 + ci] as f32 * w10 + px[p01 + ci] as f32 * w01 + px[p11 + ci] as f32 * w11) + 0.5).min(255.0).floor();
+                    r_[o] = f(ri);
+                    g_[o] = f(1);
+                    b_[o] = f(bi);
+                } else {
+                    let f = |ci: usize| {
+                        ((g(x0, y0, ci) * (1.0 - ax) + g(x0 + 1.0, y0, ci) * ax) * (1.0 - ay) + (g(x0, y0 + 1.0, ci) * (1.0 - ax) + g(x0 + 1.0, y0 + 1.0, ci) * ax) * ay)
+                            .round()
+                            .clamp(0.0, 255.0)
+                    };
+                    r_[o] = f(ri);
+                    g_[o] = f(1);
+                    b_[o] = f(bi);
+                }
+            }
+            sx += dxu;
+            sy += dyu;
+        }
+    }
+}
+
 /// The plain per-pixel sampler `sample` replaced (the reference for its test).
 #[cfg(test)]
 pub fn sample_ref(px: &[u8], width: usize, height: usize, stride: usize, ri: usize, bi: usize, c: &Crop, out: &mut Vec<u8>) {
@@ -96,6 +151,25 @@ pub fn sample_ref(px: &[u8], width: usize, height: usize, stride: usize, ri: usi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn planes_equal_the_u8_sampler() {
+        let (w, h) = (300usize, 200usize);
+        let stride = w * 4 + 12;
+        let px: Vec<u8> = (0..stride * h).map(|i| ((i * 7919) % 251) as u8).collect();
+        let n = super::SIZE * super::SIZE;
+        for c in [super::Crop { cx: 150.0, cy: 100.0, side: 120.0, theta: 0.3 }, super::Crop { cx: 20.0, cy: 190.0, side: 260.0, theta: -1.2 }] {
+            let mut a = Vec::new();
+            super::sample(&px, w, h, stride, 2, 0, &c, &mut a);
+            let mut p = vec![-1f32; 3 * n];
+            super::sample_planes(&px, w, h, stride, 2, 0, &c, &mut p);
+            for i in 0..n {
+                for ch in 0..3 {
+                    assert_eq!(a[i * 3 + ch] as f32, p[ch * n + i], "{c:?} pixel {i} channel {ch}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn fast_sample_matches_the_reference() {
         let (w, h) = (300usize, 200usize);

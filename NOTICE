@@ -31,7 +31,8 @@ native::files(). Their sources and licences:
 
 - Core ML models (feature `coreml`, Apple): the SAME weights as above (MoveNet, the face landmark net, BlazePose),
   converted to Core ML .mlpackage files by tools/coreml_ane.py (fp16, iOS 17 / macOS 14) and shipped as zips listed
-  in native::coreml_files(). Licence: that of the source weights (Apache-2.0). The converter, coremltools (Apple,
+  in native::coreml_files_for() (v1; v2: image input, multifunction batch 1+4 packages, macOS 15 / iOS 18;
+  native::coreml_files() picks by OS). Licence: that of the source weights (Apache-2.0). The converter, coremltools (Apple,
   BSD-3-Clause, https://github.com/apple/coremltools), and PyTorch (BSD-3-Clause) are build tools only: no part of them
   is in the converted files or in this crate.
 

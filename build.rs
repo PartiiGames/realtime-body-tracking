@@ -17,7 +17,7 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_COREML").is_some() {
         #[cfg(feature = "coreml")]
         cc::Build::new().file("src/apple/coreml.m").flag("-fobjc-arc").flag("-Wall").compile("pose_coreml");
-        for f in ["CoreML", "Foundation"] {
+        for f in ["CoreML", "CoreVideo", "Accelerate", "Foundation"] {
             println!("cargo:rustc-link-lib=framework={f}");
         }
     }

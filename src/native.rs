@@ -21,21 +21,54 @@ pub fn files() -> &'static [(&'static str, &'static str, u64)] {
     ]
 }
 
-/// The Core ML models (feature `coreml`, Apple): the same MoveNet weights converted for the Neural Engine
-/// (tools/coreml_ane.py, reproducible from movenet_mp.safetensors). Each is an .mlpackage directory, shipped as one
-/// uncompressed zip (stored entries, fixed timestamps) named here: (zip name, sha256 of the zip, bytes).
-/// Weights: Apache-2.0 (MoveNet); the converter (coremltools, BSD-3-Clause) is a build tool, not shipped.
+/// The Core ML models (feature `coreml`, Apple) to download on THIS device: the v2 set on macOS 15 / iOS 18 or later
+/// (it needs multifunction packages), else the v1 set. Each is an .mlpackage directory shipped as one uncompressed zip
+/// (stored entries, fixed timestamps): (zip name, sha256 of the zip, bytes). Unpack each into one directory
+/// (unpack::unpack_zip_file) and pass that directory to `CoreMlModels::from_dir`.
+/// Weights: Apache-2.0 (MoveNet, the face landmark net, BlazePose); converted by tools/coreml_ane.py (reproducible);
+/// the converter (coremltools, BSD-3-Clause) is a build tool, not shipped.
 #[cfg(feature = "coreml")]
 pub fn coreml_files() -> &'static [(&'static str, &'static str, u64)] {
-    &COREML_FILES
+    coreml_files_for(coreml_v2_supported())
 }
+
+/// Whether this device takes the v2 Core ML set (multifunction packages: macOS 15 / iOS 18 or later). False off Apple.
 #[cfg(feature = "coreml")]
-const COREML_FILES: [(&str, &str, u64); 5] = [
+pub fn coreml_v2_supported() -> bool {
+    #[cfg(target_vendor = "apple")]
+    {
+        crate::coreml::multifunction_supported()
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        false
+    }
+}
+
+/// The v2 set when `v2`, else the v1 set (both hosted; `coreml_files()` picks by OS).
+#[cfg(feature = "coreml")]
+pub fn coreml_files_for(v2: bool) -> &'static [(&'static str, &'static str, u64)] {
+    if v2 { &COREML_FILES_V2 } else { &COREML_FILES_V1 }
+}
+
+/// v1: float32 NCHW inputs, one package per batch size (1 and 4); iOS 17 / macOS 14.
+#[cfg(feature = "coreml")]
+const COREML_FILES_V1: [(&str, &str, u64); 5] = [
     ("movenet_mp.mlpackage.zip", "9b8e9f680c0ba1b59fd1fbd38d0ef3d8dc294a4b9762bb2f335e6ae6e5b5e59b", 9_592_462),
     ("face_b1.mlpackage.zip", "87cef5c5c8862b548903b9629083b0d433b2b7b7cf687074bad0078f30efe5ad", 2_607_762),
     ("face_b4.mlpackage.zip", "f4dc000e49a67e3b9829434427b6ed02d860d752b4a785524947ac5fa2e763de", 2_607_762),
     ("blaze_lite_b1.mlpackage.zip", "ab150ee10551e735dbda9fd1f881958c2a41608787f8784d524260b1e9bfac73", 2_789_890),
     ("blaze_lite_b4.mlpackage.zip", "eb3c6c1071f0c08e3c43353c3c6c4bd48ed6a979739ab9f07d58d6ddbc5e0823", 2_789_890),
+];
+
+/// v2: movenet_mp_v2 takes the camera frame as an IMAGE (BGRA/RGBA pixel buffer, letterboxed by vImage, no float copy);
+/// face_v2 and blaze_lite_v2 are multifunction packages holding batch 1 and batch 4 (functions "b1", "b4") with the
+/// weights stored once. macOS 15 / iOS 18 or later.
+#[cfg(feature = "coreml")]
+const COREML_FILES_V2: [(&str, &str, u64); 3] = [
+    ("movenet_mp_v2.mlpackage.zip", "0f999e5a6ae586aad37071221cb8228ea428c1a4e26b2870521b50cccb8f600d", 9_592_750),
+    ("face_v2.mlpackage.zip", "6b721bf857d93d6e98e6ea012cc108b0ce7dd65fdc3530756a69abe85a0fc941", 2_780_183),
+    ("blaze_lite_v2.mlpackage.zip", "155fa853eaebe921bd67efd500e7c640a536399834ef92ee693207b0e2020a46", 2_904_015),
 ];
 
 /// Where the Core ML models are on disk (unzipped .mlpackage dirs or compiled .mlmodelc), for `Pose::new_with`.
@@ -51,6 +84,38 @@ pub struct CoreMlModels {
     pub blaze: Vec<(usize, PathBuf)>,
     /// Where an .mlpackage is compiled to .mlmodelc once (the host's model cache); None = beside the package.
     pub cache_dir: Option<PathBuf>,
+}
+
+impl CoreMlModels {
+    /// The models of `files` (a `coreml_files()` / `coreml_files_for()` list) unpacked into `dir` (each zip's
+    /// `<name>.mlpackage`): v2 when the list holds movenet_mp_v2 (a multifunction package serves both batches), else v1.
+    pub fn from_files(dir: &std::path::Path, files: &[(&str, &str, u64)], cache_dir: Option<PathBuf>) -> CoreMlModels {
+        let has = |n: &str| files.iter().any(|(z, _, _)| z.strip_suffix(".zip") == Some(n));
+        let pk = |n: &str| dir.join(format!("{n}.mlpackage"));
+        if has("movenet_mp_v2.mlpackage") {
+            CoreMlModels {
+                body: pk("movenet_mp_v2"),
+                body_side: 256,
+                face: vec![(1, pk("face_v2")), (4, pk("face_v2"))],
+                blaze: vec![(1, pk("blaze_lite_v2")), (4, pk("blaze_lite_v2"))],
+                cache_dir,
+            }
+        } else {
+            CoreMlModels {
+                body: pk("movenet_mp"),
+                body_side: 256,
+                face: vec![(1, pk("face_b1")), (4, pk("face_b4"))],
+                blaze: vec![(1, pk("blaze_lite_b1")), (4, pk("blaze_lite_b4"))],
+                cache_dir,
+            }
+        }
+    }
+
+    /// `from_files(dir, coreml_files(), ..)`: the set this device downloads.
+    #[cfg(feature = "coreml")]
+    pub fn from_dir(dir: &std::path::Path, cache_dir: Option<PathBuf>) -> CoreMlModels {
+        Self::from_files(dir, coreml_files(), cache_dir)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,6 +385,11 @@ pub fn letterbox(f: &Frame, side: u32, out: &mut Vec<u8>) -> (f32, f32, f32) {
     (scale, px as f32, py as f32)
 }
 
+#[cfg(all(feature = "coreml", target_vendor = "apple"))]
+fn coreml_frame<'a>(f: &Frame<'a>) -> crate::coreml::FrameRef<'a> {
+    crate::coreml::FrameRef { px: f.px, width: f.width as usize, height: f.height as usize, stride: f.stride as usize, rgba: f.format == PixelFormat::Rgba8 }
+}
+
 fn gpu_device() -> Result<Device, String> {
     #[cfg(feature = "gpu-core")]
     {
@@ -559,6 +629,19 @@ impl Pose {
         Ok(())
     }
 
+    /// Core ML only (bench): the last heads() and world() calls' CPU time around the crop model (crops + layout) and
+    /// the model time, ms: [(face cpu, face net), (blaze cpu, blaze net)].
+    #[doc(hidden)]
+    pub fn coreml_crop_ms(&self) -> Option<[(f32, f32); 2]> {
+        #[cfg(all(feature = "coreml", target_vendor = "apple", feature = "face", feature = "blaze"))]
+        {
+            if let (Some(FaceNet::Ane(f)), Some(BlazeKind::Ane(b))) = (&self.face, &self.blaze) {
+                return Some([f.0.last_ms, b.0.last_ms]);
+            }
+        }
+        None
+    }
+
     /// Forget every tracked person (e.g. a new round).
     pub fn reset(&mut self) {
         self.tracker = Tracker::default();
@@ -595,6 +678,17 @@ impl Pose {
 
     pub async fn frame(&mut self, f: &Frame<'_>) -> Result<PoseFrame, String> {
         Self::check(f)?;
+        // Core ML v2: the camera frame straight into the model's image input (vImage letterbox, no float copy)
+        #[cfg(all(feature = "coreml", target_vendor = "apple"))]
+        if let BodyNet::Ane(n) = &mut self.net {
+            if n.takes_frames() {
+                let t0 = Instant::now();
+                let (rows, (scale, pad_x, pad_y)) = n.run_frame(&coreml_frame(f))?;
+                self.stages = [0.0, 0.0, t0.elapsed().as_secs_f32() * 1000.0, 0.0, 0.0, 0.0];
+                let m = Meta { scale, pad_x, pad_y, width: f.width, height: f.height, t_ms: f.t_ms, mirror: f.mirror, t0 };
+                return Ok(self.post(rows, &m));
+            }
+        }
         let m = self.prep(f);
         let t = Instant::now();
         let rows = self.net.run_min(&self.buf, self.min_score).await?;
@@ -721,48 +815,27 @@ impl Pose {
         if self.face.is_none() {
             return Err("pose: load_face first".into());
         }
-        let (w, h) = (f.width as f32, f.height as f32);
         let (ri, bi) = if f.format == PixelFormat::Bgra8 { (2, 0) } else { (0, 2) };
-        let crops: Vec<Option<face::Crop>> = people
-            .iter()
-            .map(|p| {
-                // back to the model's (unmirrored) pixel space: x un-flipped, left/right un-swapped
-                let mut j = [[0f32; 3]; skeleton::N];
-                for k in 0..skeleton::N {
-                    let s = if f.mirror { p.joints[skeleton::MIRROR[k]] } else { p.joints[k] };
-                    let x = if f.mirror { 1.0 - s[0] } else { s[0] };
-                    j[k] = [x * w, s[1] * h, s[2]];
-                }
-                face::crop_for(&j)
-            })
-            .collect();
+        let crops: Vec<Option<face::Crop>> = people.iter().map(|p| face::crop_for(&model_px(f, p))).collect();
         let mut buf = std::mem::take(&mut self.face_buf);
         buf.clear();
-        for c in crops.iter().flatten() {
-            face::sample(f.px, f.width as usize, f.height as usize, f.stride as usize, ri, bi, c, &mut buf);
-        }
-        let outs = if buf.is_empty() {
+        let cs: Vec<face::Crop> = crops.iter().flatten().copied().collect();
+        let outs = if cs.is_empty() {
             Ok(Vec::new())
         } else {
             match self.face.as_mut().unwrap() {
-                FaceNet::Burn(n) => n.run(&buf).await,
+                FaceNet::Burn(n) => {
+                    for c in &cs {
+                        face::sample(f.px, f.width as usize, f.height as usize, f.stride as usize, ri, bi, c, &mut buf);
+                    }
+                    n.run(&buf).await
+                }
                 #[cfg(all(feature = "coreml", target_vendor = "apple"))]
-                FaceNet::Ane(n) => n.run(&buf),
+                FaceNet::Ane(n) => n.run_frame(&coreml_frame(f), &cs),
             }
         };
         self.face_buf = buf;
-        let mut outs = outs?.into_iter();
-        Ok(crops
-            .iter()
-            .map(|c| {
-                let c = c.as_ref()?;
-                let o = outs.next()?;
-                if o.presence < face::MIN_PRESENCE {
-                    return None;
-                }
-                Some(face::head_from_landmarks(&face::to_frame_px(c, &o.lm), o.presence, f.mirror))
-            })
-            .collect())
+        Ok(heads_from(f, &crops, outs?))
     }
 
     /// Load the BlazePose landmark net (tools/blaze_export.py: blaze_<lite|full|heavy>) on the body model's device.
@@ -807,48 +880,57 @@ impl Pose {
         if self.blaze.is_none() {
             return Err("pose: load_blaze first".into());
         }
-        let (w, h) = (f.width as f32, f.height as f32);
         let (ri, bi) = if f.format == PixelFormat::Bgra8 { (2, 0) } else { (0, 2) };
-        let crops: Vec<Option<crop::Crop>> = people
-            .iter()
-            .map(|p| {
-                // back to the model's (unmirrored) pixel space: x un-flipped, left/right un-swapped
-                let mut j = [[0f32; 3]; skeleton::N];
-                for k in 0..skeleton::N {
-                    let s = if f.mirror { p.joints[skeleton::MIRROR[k]] } else { p.joints[k] };
-                    let x = if f.mirror { 1.0 - s[0] } else { s[0] };
-                    j[k] = [x * w, s[1] * h, s[2]];
-                }
-                blaze::crop_for(&j)
-            })
-            .collect();
+        let crops: Vec<Option<crop::Crop>> = people.iter().map(|p| blaze::crop_for(&model_px(f, p))).collect();
         let mut buf = std::mem::take(&mut self.blaze_buf);
         buf.clear();
-        for c in crops.iter().flatten() {
-            crop::sample(f.px, f.width as usize, f.height as usize, f.stride as usize, ri, bi, c, &mut buf);
-        }
-        let outs = if buf.is_empty() {
+        let cs: Vec<crop::Crop> = crops.iter().flatten().copied().collect();
+        let outs = if cs.is_empty() {
             Ok(Vec::new())
         } else {
             match self.blaze.as_mut().unwrap() {
-                BlazeKind::Burn(n) => n.run(&buf).await,
+                BlazeKind::Burn(n) => {
+                    for c in &cs {
+                        crop::sample(f.px, f.width as usize, f.height as usize, f.stride as usize, ri, bi, c, &mut buf);
+                    }
+                    n.run(&buf).await
+                }
                 #[cfg(all(feature = "coreml", target_vendor = "apple"))]
-                BlazeKind::Ane(n) => n.run(&buf),
+                BlazeKind::Ane(n) => n.run_frame(&coreml_frame(f), &cs),
             }
         };
         self.blaze_buf = buf;
-        let mut outs = outs?.into_iter();
-        Ok(crops
-            .iter()
-            .map(|c| {
-                let c = c.as_ref()?;
-                let o = outs.next()?;
-                if o.presence < blaze::MIN_PRESENCE {
-                    return None;
-                }
-                Some(blaze::body_from(c, &o, w, h, f.mirror))
-            })
-            .collect())
+        Ok(bodies_from(f, &crops, outs?))
+    }
+
+    /// `heads` and `world` together. With both nets on Core ML (the Neural Engine), the face and BlazePose crops are
+    /// cut and predicted on two threads at once, so one net's CPU work overlaps the other's ANE time; otherwise the
+    /// same as calling `heads` then `world`.
+    #[cfg(all(feature = "face", feature = "blaze"))]
+    #[allow(clippy::type_complexity)]
+    pub async fn heads_and_world(
+        &mut self,
+        f: &Frame<'_>,
+        people: &[Person],
+    ) -> Result<(Vec<Option<crate::face::Head>>, Vec<Option<crate::blaze::Body3D>>), String> {
+        #[cfg(all(feature = "coreml", target_vendor = "apple"))]
+        if let (Some(FaceNet::Ane(fnet)), Some(BlazeKind::Ane(bnet))) = (self.face.as_mut(), self.blaze.as_mut()) {
+            use crate::{blaze, crop, face};
+            let px: Vec<[[f32; 3]; skeleton::N]> = people.iter().map(|p| model_px(f, p)).collect();
+            let fc: Vec<Option<face::Crop>> = px.iter().map(face::crop_for).collect();
+            let bc: Vec<Option<crop::Crop>> = px.iter().map(blaze::crop_for).collect();
+            let (fcs, bcs): (Vec<face::Crop>, Vec<crop::Crop>) = (fc.iter().flatten().copied().collect(), bc.iter().flatten().copied().collect());
+            let fr = coreml_frame(f);
+            let (fo, bo) = std::thread::scope(|sc| {
+                let t = sc.spawn(|| if fcs.is_empty() { Ok(Vec::new()) } else { fnet.run_frame(&fr, &fcs) });
+                let bo = if bcs.is_empty() { Ok(Vec::new()) } else { bnet.run_frame(&fr, &bcs) };
+                (t.join().unwrap_or_else(|_| Err("pose: face thread panicked".into())), bo)
+            });
+            return Ok((heads_from(f, &fc, fo?), bodies_from(f, &bc, bo?)));
+        }
+        let hd = self.heads(f, people).await?;
+        let wd = self.world(f, people).await?;
+        Ok((hd, wd))
     }
 
     /// What the game's partii.ai.pose() listeners get: {"t":..,"ms":..,"w":..,"h":..,"people":[{"id":..,"score":..,"joints":[[x,y,c],..17]}]}
@@ -872,9 +954,93 @@ impl Pose {
     }
 }
 
+/// A person's joints in the model's (unmirrored) pixel space: x un-flipped and left/right un-swapped when mirrored.
+#[cfg(any(feature = "face", feature = "blaze"))]
+fn model_px(f: &Frame<'_>, p: &Person) -> [[f32; 3]; skeleton::N] {
+    let (w, h) = (f.width as f32, f.height as f32);
+    let mut j = [[0f32; 3]; skeleton::N];
+    for k in 0..skeleton::N {
+        let s = if f.mirror { p.joints[skeleton::MIRROR[k]] } else { p.joints[k] };
+        let x = if f.mirror { 1.0 - s[0] } else { s[0] };
+        j[k] = [x * w, s[1] * h, s[2]];
+    }
+    j
+}
+
+/// Heads from the face net's outputs, one per crop that was Some (in order).
+#[cfg(feature = "face")]
+fn heads_from(f: &Frame<'_>, crops: &[Option<crate::face::Crop>], outs: Vec<crate::face::FaceOut>) -> Vec<Option<crate::face::Head>> {
+    use crate::face;
+    let mut outs = outs.into_iter();
+    crops
+        .iter()
+        .map(|c| {
+            let c = c.as_ref()?;
+            let o = outs.next()?;
+            if o.presence < face::MIN_PRESENCE {
+                return None;
+            }
+            Some(face::head_from_landmarks(&face::to_frame_px(c, &o.lm), o.presence, f.mirror))
+        })
+        .collect()
+}
+
+/// 3D bodies from the BlazePose outputs, one per crop that was Some (in order).
+#[cfg(feature = "blaze")]
+fn bodies_from(f: &Frame<'_>, crops: &[Option<crate::crop::Crop>], outs: Vec<crate::blaze::BlazeOut>) -> Vec<Option<crate::blaze::Body3D>> {
+    use crate::blaze;
+    let (w, h) = (f.width as f32, f.height as f32);
+    let mut outs = outs.into_iter();
+    crops
+        .iter()
+        .map(|c| {
+            let c = c.as_ref()?;
+            let o = outs.next()?;
+            if o.presence < blaze::MIN_PRESENCE {
+                return None;
+            }
+            Some(blaze::body_from(c, &o, w, h, f.mirror))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "coreml")]
+    #[test]
+    fn coreml_set_follows_the_os() {
+        let dir = std::path::Path::new("/m");
+        // v2: three files, multifunction packages serve both batches
+        let v2 = CoreMlModels::from_files(dir, coreml_files_for(true), None);
+        assert_eq!(coreml_files_for(true).len(), 3);
+        assert_eq!(v2.body, dir.join("movenet_mp_v2.mlpackage"));
+        assert_eq!(v2.face, vec![(1, dir.join("face_v2.mlpackage")), (4, dir.join("face_v2.mlpackage"))]);
+        assert_eq!(v2.blaze, vec![(1, dir.join("blaze_lite_v2.mlpackage")), (4, dir.join("blaze_lite_v2.mlpackage"))]);
+        // v1: five files, one per batch
+        let v1 = CoreMlModels::from_files(dir, coreml_files_for(false), None);
+        assert_eq!(coreml_files_for(false).len(), 5);
+        assert_eq!(v1.body, dir.join("movenet_mp.mlpackage"));
+        assert_eq!(v1.face, vec![(1, dir.join("face_b1.mlpackage")), (4, dir.join("face_b4.mlpackage"))]);
+        assert_eq!(v1.blaze, vec![(1, dir.join("blaze_lite_b1.mlpackage")), (4, dir.join("blaze_lite_b4.mlpackage"))]);
+        // every path named by a set is a file of that set
+        for v in [true, false] {
+            let m = CoreMlModels::from_files(dir, coreml_files_for(v), None);
+            let names: Vec<String> = coreml_files_for(v).iter().map(|(z, _, _)| z.trim_end_matches(".zip").to_string()).collect();
+            for p in std::iter::once(&m.body).chain(m.face.iter().map(|x| &x.1)).chain(m.blaze.iter().map(|x| &x.1)) {
+                assert!(names.contains(&p.file_name().unwrap().to_string_lossy().to_string()), "{p:?} not in set v2={v}");
+            }
+        }
+        // the OS pick: this crate needs macOS 15+ for v2; on Apple the check must agree with coreml_files()
+        assert_eq!(coreml_files().len(), if coreml_v2_supported() { 3 } else { 5 });
+        #[cfg(target_os = "macos")]
+        {
+            let ver = std::process::Command::new("sw_vers").arg("-productVersion").output().unwrap().stdout;
+            let major: u32 = String::from_utf8_lossy(&ver).trim().split('.').next().unwrap().parse().unwrap();
+            assert_eq!(coreml_v2_supported(), major >= 15, "macOS {major}");
+        }
+    }
 
     #[test]
     fn letterbox_maps_a_landscape_frame_centred() {

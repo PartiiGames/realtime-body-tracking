@@ -61,6 +61,18 @@ one uncompressed zip per .mlpackage (`native::coreml_files()`), hosted the same 
 | [blaze_lite_b1.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/ab150ee10551e735dbda9fd1f881958c2a41608787f8784d524260b1e9bfac73/blaze_lite_b1.mlpackage.zip) | `ab150ee10551e735dbda9fd1f881958c2a41608787f8784d524260b1e9bfac73` | 2,789,890 |
 | [blaze_lite_b4.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/eb3c6c1071f0c08e3c43353c3c6c4bd48ed6a979739ab9f07d58d6ddbc5e0823/blaze_lite_b4.mlpackage.zip) | `eb3c6c1071f0c08e3c43353c3c6c4bd48ed6a979739ab9f07d58d6ddbc5e0823` | 2,789,890 |
 
+`native::coreml_files()` names the set for the device it runs on: the v2 files below on macOS 15 / iOS 18 or later,
+else the v1 files above (`coreml_files_for(v2)` gives either). Unpack them into one directory and
+`CoreMlModels::from_dir(dir, cache)` fills in the paths. v2 is the same weights, faster on the CPU side: the body model
+takes the camera frame as an image (vImage letterbox into a pixel buffer, no float copy), and the face and BlazePose
+models are multifunction packages (batch 1 and 4 in one file, weights stored once).
+
+| File | sha256 | Bytes |
+|---|---|---|
+| [movenet_mp_v2.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/0f999e5a6ae586aad37071221cb8228ea428c1a4e26b2870521b50cccb8f600d/movenet_mp_v2.mlpackage.zip) | `0f999e5a6ae586aad37071221cb8228ea428c1a4e26b2870521b50cccb8f600d` | 9,592,750 |
+| [face_v2.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/6b721bf857d93d6e98e6ea012cc108b0ce7dd65fdc3530756a69abe85a0fc941/face_v2.mlpackage.zip) | `6b721bf857d93d6e98e6ea012cc108b0ce7dd65fdc3530756a69abe85a0fc941` | 2,780,183 |
+| [blaze_lite_v2.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/155fa853eaebe921bd67efd500e7c640a536399834ef92ee693207b0e2020a46/blaze_lite_v2.mlpackage.zip) | `155fa853eaebe921bd67efd500e7c640a536399834ef92ee693207b0e2020a46` | 2,904,015 |
+
 Or make them yourself from Google's MoveNet MultiPose Lightning (Apache-2.0) with `tools/export.sh` (Python via uv:
 TFLite to ONNX to spec + safetensors). Check the sha256 either way.
 

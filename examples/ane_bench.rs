@@ -6,7 +6,7 @@
 //! 2. Timing, ABAB in one process: per round Metal then ANE, 1 then 4 people; p50 / p90 / p99 per stage and total,
 //!    per round with load1 and the top CPU process (the pooled SUMMARY is secondary).
 //!   cargo run --release --features camera,face,blaze,coreml,internals --example ane_bench -- \
-//!     <mp dir> <video> <coreml dir> <face dir> <blaze dir> [rounds] [frames per run] [variant]
+//!     <mp dir> <video> <coreml dir> <face dir> <blaze dir> [rounds] [frames per run] [variant] [coreml v2 dir or -]
 fn main() {
     #[cfg(not(all(feature = "camera", feature = "face", feature = "blaze", feature = "coreml", target_vendor = "apple")))]
     {
@@ -178,12 +178,108 @@ mod imp {
         format!("load1 {l1} top \"{top}\"")
     }
 
+    /// Contention-test driver: the full per-frame path (body + heads + world) on 4 people (2x2 composite) or 1, paced at
+    /// `hz`, for `secs`; READY after warm-up, a progress line every 5 s, then one PACED JSON line (tools/contention/run.mjs).
+    ///   ane_bench paced <mp> <video> <face dir> <blaze dir> <metal | coreml dir> <secs> <hz> <people 1|4> <spin|hybrid|sleep>
+    /// Pacing: spin = busy-wait to each tick (no timer; one core), hybrid = sleep while > 12 ms remain, then spin.
+    fn paced(a: &[String]) {
+        let (mp, video, fd, bd, which) = (&a[2], &a[3], &a[4], &a[5], a[6].as_str());
+        let secs: f64 = a[7].parse().unwrap();
+        let hz: f64 = a[8].parse().unwrap();
+        let np: usize = a[9].parse().unwrap();
+        let pace = a[10].as_str();
+        let rd = |d: &str, f: &str| std::fs::read(format!("{d}/{f}")).unwrap_or_else(|e| panic!("{d}/{f}: {e}"));
+        let spec = String::from_utf8(rd(mp, "movenet_mp.spec.json")).unwrap();
+        let w = rd(mp, "movenet_mp.safetensors");
+        let mut pose = if which == "metal" {
+            let mut p = pollster::block_on(Pose::new_with(&spec, &w, PoseOpts { backend: Backend::Gpu, ..Default::default() }, None)).unwrap();
+            p.load_face(&String::from_utf8(rd(fd, "face.spec.json")).unwrap(), &rd(fd, "face.safetensors")).unwrap();
+            p.load_blaze(&String::from_utf8(rd(bd, "blaze_lite.spec.json")).unwrap(), &rd(bd, "blaze_lite.safetensors")).unwrap();
+            p
+        } else {
+            let pk = |n: &str| PathBuf::from(format!("{which}/{n}.mlpackage"));
+            let m = CoreMlModels {
+                body: pk("movenet_mp_v2"),
+                body_side: 256,
+                face: vec![(1, pk("face_v2")), (4, pk("face_v2"))],
+                blaze: vec![(1, pk("blaze_lite_v2")), (4, pk("blaze_lite_v2"))],
+                cache_dir: Some(PathBuf::from(format!("{which}/compiled"))),
+            };
+            let mut p = pollster::block_on(Pose::new_with(&spec, &w, PoseOpts { backend: Backend::Ane, ..Default::default() }, Some(&m))).unwrap();
+            p.load_face_coreml(&m).unwrap();
+            p.load_blaze_coreml(&m).unwrap();
+            p
+        };
+        let mut imgs: Vec<Img> = Vec::new();
+        read_video_while(video, 40, |f| {
+            imgs.push(Img { px: f.px.to_vec(), fmt: f.format, w: f.width, h: f.height, stride: f.stride });
+            true
+        })
+        .unwrap();
+        if np == 4 {
+            imgs = imgs.iter().map(|f| f.quad(1.0)).collect();
+        }
+        let step = |i: usize, pose: &mut Pose| -> usize {
+            let f = imgs[i % imgs.len()].frame(i as f64 * 1000.0 / hz);
+            let out = pollster::block_on(pose.frame(&f)).unwrap();
+            // the product call: face and BlazePose together (overlapped on two threads on the ANE)
+            std::hint::black_box(pollster::block_on(pose.heads_and_world(&f, &out.people)).unwrap());
+            out.people.len()
+        };
+        for i in 0..20 {
+            step(i, &mut pose);
+        }
+        println!("READY hz {hz} {which} people {np} pace {pace} sub heads_and_world");
+        std::io::stdout().flush().ok();
+        let period = std::time::Duration::from_secs_f64(1.0 / hz);
+        let guard = std::time::Duration::from_millis(match pace { "spin" => 1_000_000, "sleep" => 2, _ => 12 });
+        let t0 = Instant::now();
+        let (mut nxt, mut lp) = (t0, t0);
+        let (mut ms, mut win, mut late, mut people) = (Vec::new(), Vec::new(), 0usize, 0usize);
+        let mut i = 0;
+        while t0.elapsed().as_secs_f64() < secs {
+            let now = Instant::now();
+            if now < nxt {
+                if nxt - now > guard {
+                    std::thread::sleep(nxt - now - guard);
+                }
+                while Instant::now() < nxt {
+                    std::hint::spin_loop();
+                }
+            } else if now > nxt + period {
+                late += 1;
+                nxt = now;
+            }
+            nxt += period;
+            let t = Instant::now();
+            people += step(i, &mut pose);
+            let d = t.elapsed().as_secs_f64() * 1000.0;
+            ms.push(d);
+            win.push(d);
+            i += 1;
+            if lp.elapsed().as_secs_f64() >= 5.0 {
+                println!("progress: t {:.0} s pose ms p50 {:.2} p99 {:.2} n {}", t0.elapsed().as_secs_f64(), pct(&win, 0.5), pct(&win, 0.99), win.len());
+                std::io::stdout().flush().ok();
+                win.clear();
+                lp = Instant::now();
+            }
+        }
+        let el = t0.elapsed().as_secs_f64();
+        println!("PACED {{\"hz\":{hz},\"which\":\"{which}\",\"pace\":\"{pace}\",\"people\":{np},\"people_mean\":{:.2},\"fps\":{:.2},\"late\":{late},\"s\":{{\"tag\":\"full\",\"n\":{},\"total_p50\":{:.3},\"total_p90\":{:.3},\"total_p99\":{:.3}}}}}",
+            people as f64 / ms.len().max(1) as f64, ms.len() as f64 / el, ms.len(), pct(&ms, 0.5), pct(&ms, 0.9), pct(&ms, 0.99));
+    }
+
     pub fn run() {
         let a: Vec<String> = std::env::args().collect();
+        if a.get(1).map(|s| s.as_str()) == Some("paced") {
+            return paced(&a);
+        }
         let (mp, video, cm, fd, bd) = (&a[1], &a[2], &a[3], &a[4], &a[5]);
         let rounds: usize = a.get(6).and_then(|s| s.parse().ok()).unwrap_or(4);
         let frames: usize = a.get(7).and_then(|s| s.parse().ok()).unwrap_or(150);
         let var = a.get(8).cloned().unwrap_or("lite".into());
+        // optional: the v2 packages (image body input, NHWC4 crops with enumerated batches); "-" = none
+        let cm2 = a.get(9).cloned().filter(|s| s != "-");
         let rd = |d: &str, f: &str| std::fs::read(format!("{d}/{f}")).unwrap_or_else(|e| panic!("{d}/{f}: {e}"));
         let spec = String::from_utf8(rd(mp, "movenet_mp.spec.json")).unwrap();
         let w = rd(mp, "movenet_mp.safetensors");
@@ -198,21 +294,49 @@ mod imp {
         let t = Instant::now();
         let mut metal = pollster::block_on(Pose::new_with(&spec, &w, PoseOpts { backend: Backend::Gpu, ..Default::default() }, None)).unwrap();
         println!("NEW metal {:.0} ms {:?}", t.elapsed().as_secs_f64() * 1000.0, metal.info());
+        let mut sets = vec![("ane", models.clone())];
+        if let Some(c2) = &cm2 {
+            let pk2 = |n: &str| PathBuf::from(format!("{c2}/{n}.mlpackage"));
+            sets.push(("ane2", CoreMlModels {
+                body: pk2("movenet_mp_v2"),
+                body_side: 256,
+                face: vec![(1, pk2("face_v2_b1")), (4, pk2("face_v2_b4"))],
+                blaze: vec![(1, pk2(&format!("blaze_{var}_v2_b1"))), (4, pk2(&format!("blaze_{var}_v2_b4")))],
+                cache_dir: Some(PathBuf::from(format!("{c2}/compiled"))),
+            }));
+            // the shipped form: one multifunction package per crop model (functions b1, b4)
+            if pk2("face_v2").exists() {
+                sets.push(("ane2mf", CoreMlModels {
+                    body: pk2("movenet_mp_v2"),
+                    body_side: 256,
+                    face: vec![(1, pk2("face_v2")), (4, pk2("face_v2"))],
+                    blaze: vec![(1, pk2(&format!("blaze_{var}_v2"))), (4, pk2(&format!("blaze_{var}_v2")))],
+                    cache_dir: Some(PathBuf::from(format!("{c2}/compiled"))),
+                }));
+                // the same, with face and BlazePose overlapped on two threads (Pose::heads_and_world)
+                let last = sets.last().unwrap().1.clone();
+                sets.push(("ane2par", last));
+            }
+        }
+        let mut anes: Vec<(&str, Pose)> = Vec::new();
+        for (name, m) in &sets {
+            let t = Instant::now();
+            let mut p = pollster::block_on(Pose::new_with(&spec, &w, PoseOpts { backend: Backend::Ane, ..Default::default() }, Some(m))).unwrap();
+            println!("NEW {name} {:.0} ms (compile once + load + warm-up) {:?}", t.elapsed().as_secs_f64() * 1000.0, p.info());
+            let t = Instant::now();
+            p.load_face_coreml(m).unwrap();
+            p.load_blaze_coreml(m).unwrap();
+            println!("NEW {name} sub-models {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+            anes.push((name, p));
+        }
         let t = Instant::now();
-        let mut ane = pollster::block_on(Pose::new_with(&spec, &w, PoseOpts { backend: Backend::Ane, ..Default::default() }, Some(&models))).unwrap();
-        println!("NEW ane {:.0} ms (compile once + load + warm-up) {:?}", t.elapsed().as_secs_f64() * 1000.0, ane.info());
-        let t = Instant::now();
-        let auto = pollster::block_on(Pose::new_with(&spec, &w, PoseOpts::default(), Some(&models))).unwrap();
+        let auto = pollster::block_on(Pose::new_with(&spec, &w, PoseOpts::default(), Some(&sets.last().unwrap().1))).unwrap();
         println!("NEW auto {:.0} ms picked {:?} tried {:?}", t.elapsed().as_secs_f64() * 1000.0, auto.info().backend, auto.info().tried);
         drop(auto);
         let fspec = String::from_utf8(rd(fd, "face.spec.json")).unwrap();
         metal.load_face(&fspec, &rd(fd, "face.safetensors")).unwrap();
         let bspec = String::from_utf8(rd(bd, &format!("blaze_{var}.spec.json"))).unwrap();
         metal.load_blaze(&bspec, &rd(bd, &format!("blaze_{var}.safetensors"))).unwrap();
-        let t = Instant::now();
-        ane.load_face_coreml(&models).unwrap();
-        ane.load_blaze_coreml(&models).unwrap();
-        println!("NEW ane sub-models {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
 
         // frames in memory (decode is not part of the timing)
         let mut one: Vec<Img> = Vec::new();
@@ -251,19 +375,53 @@ mod imp {
             px[i * 4..i * 4 + 4].copy_from_slice(&[rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], 255]);
         }
         let refimg = Img { px, fmt: PixelFormat::Rgba8, w: side, h: side, stride: side * 4 };
-        for (tag, set) in [("ref_person", std::slice::from_ref(&refimg)), ("video", &one[..]), ("quad4", &four[..])] {
-            let (mut b, mut s) = (Body::default(), Sub::default());
-            for (i, im) in set.iter().enumerate() {
-                metal.reset();
+        for (name, ane) in anes.iter_mut() {
+            for (tag, set) in [("ref_person", std::slice::from_ref(&refimg)), ("video", &one[..]), ("quad4", &four[..])] {
+                let (mut b, mut s) = (Body::default(), Sub::default());
+                for (i, im) in set.iter().enumerate() {
+                    metal.reset();
+                    ane.reset();
+                    let f = im.frame(i as f64 * 33.3);
+                    let oa = pollster::block_on(metal.frame(&f)).unwrap();
+                    let ob = pollster::block_on(ane.frame(&f)).unwrap();
+                    b.add(&oa, &ob);
+                    s.add(&mut metal, &mut *ane, &f, &oa.people);
+                }
+                println!("PARITY {name} body {}", b.json(tag));
+                println!("PARITY {name} sub {}", s.json(tag));
+            }
+        }
+        // heads_and_world must give what heads() then world() give
+        for (name, ane) in anes.iter_mut().filter(|(n, _)| n.ends_with("par")) {
+            let (mut n, mut worst) = (0usize, 0f32);
+            for (i, im) in four.iter().enumerate() {
                 ane.reset();
                 let f = im.frame(i as f64 * 33.3);
-                let oa = pollster::block_on(metal.frame(&f)).unwrap();
-                let ob = pollster::block_on(ane.frame(&f)).unwrap();
-                b.add(&oa, &ob);
-                s.add(&mut metal, &mut ane, &f, &oa.people);
+                let o = pollster::block_on(ane.frame(&f)).unwrap();
+                let h1 = pollster::block_on(ane.heads(&f, &o.people)).unwrap();
+                let w1 = pollster::block_on(ane.world(&f, &o.people)).unwrap();
+                let (h2, w2) = pollster::block_on(ane.heads_and_world(&f, &o.people)).unwrap();
+                assert_eq!(h1.len(), h2.len());
+                for (a, b) in h1.iter().zip(&h2) {
+                    assert_eq!(a.is_some(), b.is_some(), "par: head presence differs");
+                    if let (Some(a), Some(b)) = (a, b) {
+                        worst = worst.max((a.yaw - b.yaw).abs()).max((a.pitch - b.pitch).abs()).max((a.roll - b.roll).abs());
+                        n += 1;
+                    }
+                }
+                for (a, b) in w1.iter().zip(&w2) {
+                    assert_eq!(a.is_some(), b.is_some(), "par: body presence differs");
+                    if let (Some(a), Some(b)) = (a, b) {
+                        for (p, q) in a.joints.iter().zip(&b.joints) {
+                            for k in 0..3 {
+                                worst = worst.max((p[k] - q[k]).abs());
+                            }
+                        }
+                        n += 1;
+                    }
+                }
             }
-            println!("PARITY body {}", b.json(tag));
-            println!("PARITY sub {}", s.json(tag));
+            println!("PARITY {name} heads_and_world vs heads+world: {n} results, max |diff| {worst:e}");
         }
         std::io::stdout().flush().ok();
 
@@ -271,20 +429,31 @@ mod imp {
         let mut all: BTreeMap<String, [Vec<f64>; 4]> = Default::default();
         let mut ppl: BTreeMap<String, [usize; 7]> = Default::default();
         for round in 0..rounds {
-            for (name, pose) in [("metal", &mut metal), ("ane", &mut ane)] {
+            let mut order: Vec<(&str, &mut Pose)> = vec![("metal", &mut metal)];
+            order.extend(anes.iter_mut().map(|(n, p)| (*n, p)));
+            for (name, pose) in order {
                 for (np, set) in [(1usize, &one), (4, &four)] {
                     pose.reset();
                     let mut st: [Vec<f64>; 4] = Default::default();
                     let mut hist = [0usize; 7];
+                    let mut crop_ms: [Vec<f64>; 4] = Default::default();
                     for i in 0..frames + 10 {
                         let f = set[i % set.len()].frame(i as f64 * 33.3);
                         let t0 = Instant::now();
                         let out = pollster::block_on(pose.frame(&f)).unwrap();
                         let t1 = Instant::now();
-                        std::hint::black_box(pollster::block_on(pose.heads(&f, &out.people)).unwrap());
-                        let t2 = Instant::now();
-                        std::hint::black_box(pollster::block_on(pose.world(&f, &out.people)).unwrap());
-                        let t3 = Instant::now();
+                        let (t2, t3);
+                        if name.ends_with("par") {
+                            // overlapped: the heads column holds both, world is 0
+                            std::hint::black_box(pollster::block_on(pose.heads_and_world(&f, &out.people)).unwrap());
+                            t2 = Instant::now();
+                            t3 = t2;
+                        } else {
+                            std::hint::black_box(pollster::block_on(pose.heads(&f, &out.people)).unwrap());
+                            t2 = Instant::now();
+                            std::hint::black_box(pollster::block_on(pose.world(&f, &out.people)).unwrap());
+                            t3 = Instant::now();
+                        }
                         if i >= 10 {
                             let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1000.0;
                             st[0].push(ms(t0, t1));
@@ -292,10 +461,18 @@ mod imp {
                             st[2].push(ms(t2, t3));
                             st[3].push(ms(t0, t3));
                             hist[out.people.len().min(6)] += 1;
+                            if let Some([(fc, fnet), (bc, bnet)]) = pose.coreml_crop_ms() {
+                                for (k, v) in [fc, fnet, bc, bnet].into_iter().enumerate() {
+                                    crop_ms[k].push(v as f64);
+                                }
+                            }
                         }
                     }
                     let key = format!("{name} people {np}");
                     println!("TIME r{round} {key} body {} heads {} world {} total {} people {hist:?} {}", q3(&st[0]), q3(&st[1]), q3(&st[2]), q3(&st[3]), sys());
+                    if !crop_ms[0].is_empty() {
+                        println!("CROPS r{round} {key} face cpu {} net {} blaze cpu {} net {}", q3(&crop_ms[0]), q3(&crop_ms[1]), q3(&crop_ms[2]), q3(&crop_ms[3]));
+                    }
                     std::io::stdout().flush().ok();
                     let e = all.entry(key.clone()).or_default();
                     for k in 0..4 {

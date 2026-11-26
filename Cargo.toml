@@ -1,6 +1,6 @@
 [package]
 name = "realtime-body-tracking"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["Partii Games"]
 repository = "https://github.com/PartiiGames/realtime-body-tracking"
@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["mocap", "motion-capture", "pose-estimation", "webcam", "avatar"]
 categories = ["computer-vision", "multimedia::video", "science::robotics"]
 # The published package: code, docs, licences and the runnable example only (no internal tools).
-include = ["src/**", "build.rs", "examples/quickstart.rs", "README.md", "NOTICE", "LICENSE-MIT", "LICENSE-APACHE",
+include = ["src/**", "build.rs", "examples/quickstart.rs", "README.md", "CHANGELOG.md", "NOTICE", "LICENSE-MIT", "LICENSE-APACHE",
            "tools/convert.py", "tools/convert.sh", "tools/export.py", "tools/export.sh",
            "tools/blaze_export.py", "tools/blaze_export.sh", "tools/face_export.py", "tools/face_export.sh", "tools/coreml_ane.py"]
 description = "Real-time webcam body tracking (markerless mocap) for up to 4 people on the device: 2D and 3D joints, head angles and tracking ids; MoveNet MultiPose and BlazePose GHUM 3D on burn (Metal, Vulkan, DX12, WebGPU, CPU) or Core ML on the Apple Neural Engine."

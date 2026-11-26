@@ -47,7 +47,7 @@ pub fn head_yaw(j: &[[f32; 3]; N], aspect: f32) -> Option<f32> {
     }
     None
 }
-/// Fitted on renders (yaw_eval.py); placeholders until the farm measurement lands.
+/// Fitted on renders (yaw_eval.py); placeholders until measured on real video.
 pub const YAW_K: f32 = 1.0;
 pub const YAW_EDGE: f32 = 70.0;
 pub const YAW_KE: f32 = 1.0;

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const SIZE: usize = 256;
 const HEAD_ORDER: [&str; 6] = ["center", "kpt_heat", "kpt_regress", "kpt_offset", "box_scale", "box_offset"];
 
-/// Tensor ops issued per forward (the dispatch counter; on wgpu the fused kernel count is lower, see farm logs).
+/// Tensor ops issued per forward (the dispatch counter; on wgpu the fused kernel count is lower, see the benchmark logs).
 pub static OPS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
@@ -131,7 +131,7 @@ fn arr<const N: usize>(v: &serde_json::Value) -> [usize; N] {
 
 #[cfg(feature = "vendor-kernels")]
 fn dw_gpu_wanted(dev: &Device, dw: Option<bool>) -> bool {
-    // per model: the caller's choice, else the process switch (wasm: on; natively MOTIONII_DWCONV=1)
+    // per model: the caller's choice, else the process switch (on in wasm; natively opt-in, see burn_cubecl::kernel::dwconv_wgsl::wanted)
     dw.unwrap_or_else(burn_cubecl::kernel::dwconv_wgsl::wanted) && format!("{dev:?}").to_lowercase().contains("wgpu")
 }
 #[cfg(not(feature = "vendor-kernels"))]

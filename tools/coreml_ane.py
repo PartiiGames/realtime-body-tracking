@@ -309,13 +309,18 @@ def paced(pkg, secs, hz, units="CPU_AND_NE", face_pkg=None):
                                  "s": {"tag": "ane", "n": len(ms), "total_p50": round(pct(ms, 0.5), 3), "total_p90": round(pct(ms, 0.9), 3), "total_p99": round(pct(ms, 0.99), 3)}}), flush=True)
 
 
-def to_mlpackage(mod, xin, onames, ct, torch, pkg):
+def to_mlpackage(mod, xin, onames, ct, torch, pkg, inputs=None):
     tr = torch.jit.trace(mod, xin)
-    ml = ct.convert(tr, convert_to="mlprogram", inputs=[ct.TensorType(name="x", shape=tuple(xin.shape))],
+    ml = ct.convert(tr, convert_to="mlprogram", inputs=inputs or [ct.TensorType(name="x", shape=tuple(xin.shape))],
                     outputs=[ct.TensorType(name=n.replace("/", "_").replace(":", "_")) for n in onames],
                     compute_precision=ct.precision.FLOAT16, minimum_deployment_target=ct.target.iOS17)
     ml.author = "Partii Games (MoveNet; MediaPipe face landmarker; BlazePose GHUM 3D: all Apache-2.0, Google)"
     ml.save(pkg)
+    deterministic(pkg)
+
+
+def deterministic(pkg):
+    """Same inputs, same bytes: the spec written with deterministic protobuf serialisation, Manifest ids from paths."""
     # protobuf maps (metadata, function attributes) serialise in hash order: write the spec deterministically
     from coremltools.proto import Model_pb2
     mm = os.path.join(pkg, "Data", "com.apple.CoreML", "model.mlmodel")
@@ -354,6 +359,125 @@ def zip_dir(d, zpath):
     return hashlib.sha256(b).hexdigest(), len(b)
 
 
+def nhwc4(net, torch):
+    """v2 crop models: input [B, 256, 256, 4] float BGRA 0..255 (the vImage crops widened to float); the channel pick
+    (BGR -> RGB, alpha dropped) is a fixed 1x1 conv after the NCHW transpose, so it runs on the ANE with the net."""
+    class Wrap(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.net = net
+            w = torch.zeros(3, 4, 1, 1)
+            w[0, 2] = w[1, 1] = w[2, 0] = 1.0
+            self.register_buffer("pick", w)
+
+        def forward(self, x):
+            return self.net(torch.nn.functional.conv2d(x.permute(0, 3, 1, 2), self.pick))
+    return Wrap().eval()
+
+
+def pack_v2(mp, face, out, res):
+    """v2 packages: movenet_mp_v2 (image input "image", RGB, 256 x 256: Core ML takes the letterboxed BGRA pixel buffer),
+    face_v2 / blaze_<v>_v2 (input "x" [B, 256, 256, 4] float BGRA; see CROPS for the batch packaging). With PLAN also
+    the compute plan and ANE ms of each, plus the enumerated-shape and multifunction alternatives (not shipped)."""
+    import torch
+    import coremltools as ct
+    heads = ["center", "kpt_heat", "kpt_regress", "kpt_offset", "box_scale", "box_offset"]
+    spec = json.load(open(os.path.join(mp, "movenet_mp.spec.json")))
+    net = build_torch(spec, read_st(os.path.join(mp, "movenet_mp.safetensors")), "movenet")
+    g = torch.Generator().manual_seed(0)
+    jobs = [("movenet_mp_v2", net, torch.rand(1, 3, 256, 256, generator=g) * 255, heads,
+             [ct.ImageType(name="image", shape=(1, 3, 256, 256), color_layout=ct.colorlayout.RGB, scale=1.0)])]
+    crops = []
+    if face != "-":
+        fspec = json.load(open(os.path.join(face, "face.spec.json")))
+        crops.append(("face_v2", build_torch(fspec, read_st(os.path.join(face, "face.safetensors")), "face"), list(fspec["outputs"].keys())))
+    blaze = os.environ.get("BLAZE_DIR")
+    if blaze:
+        for var in os.environ.get("BLAZE_VARIANTS", "lite").split():
+            bspec = json.load(open(os.path.join(blaze, f"blaze_{var}.spec.json")))
+            crops.append((f"blaze_{var}_v2", build_torch(bspec, read_st(os.path.join(blaze, f"blaze_{var}.safetensors")), "blaze"), list(bspec["outputs"].keys())))
+    enum = ct.EnumeratedShapes(shapes=[[1, 256, 256, 4], [4, 256, 256, 4]], default=[4, 256, 256, 4])
+    # CROPS: "fixed" (shipped: one fixed-shape package per batch, _b1 / _b4; enumerated shapes ran about 2x slower on the
+    # ANE), "enum" (one package, batches 1 and 4), or both. PLAN adds the comparisons that are not shipped.
+    kinds = os.environ.get("CROPS", "mf").split(",")
+    if "mf" in kinds and "fixed" not in kinds:
+        kinds.append("fixed")  # the multifunction package is built from the fixed ones
+    # LAYOUT: "nchw3" (shipped: float NCHW RGB, filled by our sampler) or "nhwc4" (float BGRA, for a vImage warp; measured
+    # slower on the ANE and not shipped)
+    layout = os.environ.get("LAYOUT", "nchw3")
+    for name, n, on in crops:
+        if layout == "nhwc4":
+            w = nhwc4(n, torch)
+            x = torch.rand(4, 256, 256, 4, generator=g) * 255
+            # the wrapper must equal the plain net on the same pixels
+            with torch.no_grad():
+                a = w(x)
+                b = n(x[..., [2, 1, 0]].permute(0, 3, 1, 2).contiguous())
+            log("parity nhwc4-wrapper", name, json.dumps([err(p.numpy(), q.numpy()) for p, q in zip(a, b)]))
+            shp = lambda bb: (bb, 256, 256, 4)
+        else:
+            w = n
+            x = torch.rand(4, 3, 256, 256, generator=g) * 255
+            shp = lambda bb: (bb, 3, 256, 256)
+        enum = ct.EnumeratedShapes(shapes=[list(shp(1)), list(shp(4))], default=list(shp(4)))
+        if "fixed" in kinds:
+            # "mf": these two are folded into one multifunction package below and not shipped themselves
+            jobs.append((name + "_b1", w, x[:1].clone(), on, [ct.TensorType(name="x", shape=shp(1))]))
+            jobs.append((name + "_b4", w, x, on, [ct.TensorType(name="x", shape=shp(4))]))
+        if "enum" in kinds:
+            jobs.append((name, w, x, on, [ct.TensorType(name="x", shape=enum)]))
+        elif os.environ.get("PLAN"):
+            jobs.append((name + "_enum_cmp", w, x, on, [ct.TensorType(name="x", shape=enum)]))
+    for name, mod, x, on, inputs in jobs:
+        pkg = os.path.join(out, f"{name}.mlpackage")
+        if os.path.exists(pkg):
+            import shutil; shutil.rmtree(pkg)
+        to_mlpackage(mod, x, on, ct, torch, pkg, inputs)
+        if not name.endswith("_cmp") and not ("mf" in kinds and (name.endswith("_b1") or name.endswith("_b4"))):
+            sha, nb = zip_dir(pkg, pkg + ".zip")
+            res[name + ".mlpackage.zip"] = {"sha256": sha, "bytes": nb}
+            log("pack", name, sha, nb)
+        if os.environ.get("PLAN"):
+            try:
+                log("plan", name, json.dumps(compute_plan(pkg, ct)))
+                if name.startswith("movenet"):
+                    from PIL import Image
+                    feeds = {"1": {"image": Image.fromarray((np.random.default_rng(0).random((256, 256, 3)) * 255).astype(np.uint8))}}
+                else:
+                    bs = (1,) if name.endswith("_b1") else (4,) if name.endswith("_b4") else (1, 4)
+                    feeds = {str(b): {"x": (np.random.default_rng(0).random(tuple(shp(b))) * 255).astype(np.float32)} for b in bs}
+                for b, feed in feeds.items():
+                    log("time", name, "batch", b, json.dumps(time_model(pkg, ct, feed, "CPU_AND_NE", n=150, warm=15)[1]))
+            except Exception as e:  # the plan is a report, not part of the shipped bytes
+                log("plan", name, "failed", repr(e)[:300])
+    if "mf" in kinds:
+        # one package per crop model with two functions, b1 and b4 (fixed shapes; iOS 18 / macOS 15): the weights are
+        # stored once, and each function runs at the fixed-shape speed (enumerated shapes were ~2x slower on the ANE)
+        for name, _, _ in crops:
+            d = ct.utils.MultiFunctionDescriptor()
+            d.add_function(os.path.join(out, f"{name}_b1.mlpackage"), src_function_name="main", target_function_name="b1")
+            d.add_function(os.path.join(out, f"{name}_b4.mlpackage"), src_function_name="main", target_function_name="b4")
+            d.default_function_name = "b4"
+            mf = os.path.join(out, f"{name}.mlpackage")
+            if os.path.exists(mf):
+                import shutil; shutil.rmtree(mf)
+            ct.utils.save_multifunction(d, mf)
+            deterministic(mf)
+            sha, nb = zip_dir(mf, mf + ".zip")
+            res[name + ".mlpackage.zip"] = {"sha256": sha, "bytes": nb}
+            log("pack", name, "(multifunction b1 b4)", sha, nb)
+            if os.environ.get("PLAN"):
+                for fn, b in (("b1", 1), ("b4", 4)):
+                    m = ct.models.MLModel(mf, compute_units=ct.ComputeUnit.CPU_AND_NE, function_name=fn)
+                    feed = {"x": (np.random.default_rng(0).random(tuple(shp(b))) * 255).astype(np.float32)}
+                    for _ in range(15):
+                        m.predict(feed)
+                    ms = []
+                    for _ in range(150):
+                        t = time.perf_counter(); m.predict(feed); ms.append((time.perf_counter() - t) * 1000)
+                    log("time", name, fn, json.dumps({"p50": round(pct(ms, 0.5), 3), "p90": round(pct(ms, 0.9), 3), "p99": round(pct(ms, 0.99), 3)}))
+
+
 def pack(mp, face, out):
     import torch
     import coremltools as ct
@@ -381,6 +505,9 @@ def pack(mp, face, out):
             bn = list(bspec["outputs"].keys())
             jobs += [(f"blaze_{var}_b1", bnet, torch.zeros(1, 3, 256, 256), bn), (f"blaze_{var}_b4", bnet, torch.zeros(4, 3, 256, 256), bn)]
     res = {}
+    if os.environ.get("V2"):
+        jobs = [] if os.environ.get("V2") == "only" else jobs
+        pack_v2(mp, face, out, res)
     for name, mod, x, on in jobs:
         # a non-trivial trace input (a zero image would trace the same graph; this keeps the trace honest)
         x = torch.rand(x.shape, generator=torch.Generator().manual_seed(0)) * 255

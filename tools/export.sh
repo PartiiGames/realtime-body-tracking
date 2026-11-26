@@ -1,6 +1,6 @@
 #!/bin/sh
-# Farm: convert MoveNet MultiPose (Apache-2.0) to ONNX (cached), then export the addon's spec, weights and references.
-# Writes ../out/mp (beside the crate's farm_test.sh, so mono-run copies it). Hard caps 25 + 10 min.
+# Convert MoveNet MultiPose (Apache-2.0) to ONNX (cached), then export the addon's spec, weights and references.
+# Writes ../out/mp. Hard caps 25 + 10 min.
 set -eu
 T=$(cd "$(dirname "$0")" && pwd); test -f "$T/export.py" || exit 9
 D=$(cd "$T/.." && pwd); mkdir -p "$D/out/mp"
