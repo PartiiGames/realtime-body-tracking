@@ -36,4 +36,9 @@ native::files(). Their sources and licences:
   BSD-3-Clause, https://github.com/apple/coremltools), and PyTorch (BSD-3-Clause) are build tools only: no part of them
   is in the converted files or in this crate.
 
+Feature `download` (src/weights.rs) adds these dependencies to a build that turns it on: ureq (MIT OR Apache-2.0),
+rustls (Apache-2.0 OR ISC OR MIT), ring (Apache-2.0 AND ISC), webpki-roots (CDLA-Permissive-2.0: Mozilla's root
+certificates) and sha2 (MIT OR Apache-2.0). The bubbles example uses macroquad (MIT OR Apache-2.0) as a
+dev-dependency: it is not a dependency of the library.
+
 All weights listed here are cleared for commercial use. Non-commercial weights or data are never used.

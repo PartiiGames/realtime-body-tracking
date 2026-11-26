@@ -2,6 +2,67 @@
 
 Real-time webcam body tracking (markerless mocap) for up to 4 people on the device, by Partii (https://partii.games), the place to make games together.
 
+## Make a game in 5 minutes
+
+**1. Run the example game** (macOS for now: camera capture is macOS/iOS). Bubbles rise; pop them with your hands, up
+to 4 players with a colour and a score each:
+
+```sh
+git clone https://github.com/PartiiGames/realtime-body-tracking && cd realtime-body-tracking
+cargo run --release --example bubbles --features camera,download
+```
+
+The first run downloads the body model (19 MB, each file checked against its sha256) into your user cache
+(`~/Library/Caches/realtime-body-tracking`, `~/.cache/...` on Linux; `BODY_TRACKING_CACHE` overrides it). The game is
+`examples/bubbles/main.rs` (window, camera, drawing; [macroquad](https://github.com/not-fl3/macroquad), MIT OR
+Apache-2.0, a dev-dependency only) and `examples/bubbles/game.rs` (the rules, with no window: easy to test).
+
+**2. Use it in your own game:**
+
+```toml
+[dependencies]
+realtime-body-tracking = { version = "0.2.2", features = ["camera", "download"] }
+pollster = "0.4"
+```
+
+```rust
+use realtime_body_tracking::{capture::{Camera, Facing}, native::{Pose, PoseOpts}, weights};
+use std::time::Duration;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = weights::ensure(None)?; // first run: downloads the model, sha256-checked, then cached
+    let spec = std::fs::read_to_string(dir.join("movenet_mp.spec.json"))?;
+    let w = std::fs::read(dir.join("movenet_mp.safetensors"))?;
+    let mut pose = pollster::block_on(Pose::new(&spec, &w, PoseOpts::default()))?; // GPU, else CPU
+    let cam = Camera::start(Facing::Front, 1280, 720)?;
+    while let Some(f) = cam.next(Duration::from_millis(500)) {
+        let out = pollster::block_on(pose.frame(&f.frame(true)))?; // true: selfie view
+        for p in &out.people {
+            let [x, y, conf] = p.joints[10]; // right wrist, 0..1 of the frame, y down
+            if conf > 0.3 {
+                println!("player {}: right hand at {x:.2}, {y:.2}", p.id);
+            }
+        }
+        cam.recycle(f);
+    }
+    Ok(())
+}
+```
+
+**3. The joints.** Each person has a tracking `id` (it stays with them while they're in view), a `score`, and 17
+joints `[x, y, confidence]`, x and y in 0..1 of the frame, (0, 0) top left. The order (`skeleton::NAMES`):
+0 nose, 1 left_eye, 2 right_eye, 3 left_ear, 4 right_ear, 5 left_shoulder, 6 right_shoulder, 7 left_elbow,
+8 right_elbow, 9 left_wrist, 10 right_wrist, 11 left_hip, 12 right_hip, 13 left_knee, 14 right_knee, 15 left_ankle,
+16 right_ankle. With `mirror: true` (the selfie view) "left" is the player's own left. The wrist sits short of the
+palm: for a hand, use `wrist + 0.3 * (wrist - elbow)`. Ignore joints under about 0.3 confidence. 3D joints in metres
+are in feature `blaze` (below).
+
+**4. Licence and privacy.** The code is MIT OR Apache-2.0; the model weights (Google's MoveNet, MediaPipe) are
+Apache-2.0 (NOTICE): fine in games you sell. Everything runs on the device: camera frames never leave the process,
+and only the model files are downloaded (no account, no token, nothing uploaded).
+
+## More
+
 MoveNet MultiPose on [burn](https://burn.dev), GPU (wgpu: Metal,
 Vulkan, DX12, WebGPU) or CPU (flex), with stable tracking ids and One Euro smoothing. Frames in, joints out; images
 never leave the process.

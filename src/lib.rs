@@ -5,7 +5,8 @@
 //! Apple platforms, feature `camera`), [`skeleton`] (the 17 COCO joints), [`drive`] (body-drive helpers), [`Body3D`]
 //! (3D joints per person in metres, feature `blaze`: `Pose::load_blaze` / `Pose::world`).
 //! Other modules are internals (public only with the `internals` feature, for tests and benches; not a stable API).
-//! Weights are data, fetched by the host and pinned by sha256: see [`native::files`] and NOTICE.
+//! Weights are data, fetched by the host and pinned by sha256: see [`native::files`] and NOTICE. With feature
+//! `download`, `weights::ensure` fetches and checks them into a per-user cache.
 /// Internal modules: `pub` (hidden from docs) with the `internals` feature for tests and benches, private otherwise.
 macro_rules! internal {
     ($($(#[$m:meta])* $name:ident;)*) => {$(
@@ -42,6 +43,8 @@ pub mod skeleton;
 pub mod unpack;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 pub mod web;
+#[cfg(all(feature = "download", not(target_arch = "wasm32")))]
+pub mod weights;
 
 /// One person's 2D joints in normalised image coords: [y, x, score] per joint (MoveNet's order), plus the box.
 #[derive(Clone, Debug, PartialEq)]

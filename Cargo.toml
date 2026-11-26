@@ -1,6 +1,6 @@
 [package]
 name = "realtime-body-tracking"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 authors = ["Partii Games"]
 repository = "https://github.com/PartiiGames/realtime-body-tracking"
@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["mocap", "motion-capture", "pose-estimation", "webcam", "avatar"]
 categories = ["computer-vision", "multimedia::video", "science::robotics"]
 # The published package: code, docs, licences and the runnable example only (no internal tools).
-include = ["src/**", "build.rs", "examples/quickstart.rs", "README.md", "CHANGELOG.md", "NOTICE", "LICENSE-MIT", "LICENSE-APACHE",
+include = ["src/**", "build.rs", "examples/quickstart.rs", "examples/bubbles/main.rs", "examples/bubbles/game.rs", "README.md", "CHANGELOG.md", "NOTICE", "LICENSE-MIT", "LICENSE-APACHE",
            "tools/convert.py", "tools/convert.sh", "tools/export.py", "tools/export.sh",
            "tools/blaze_export.py", "tools/blaze_export.sh", "tools/face_export.py", "tools/face_export.sh", "tools/coreml_ane.py"]
 description = "Real-time webcam body tracking (markerless mocap) for up to 4 people on the device: 2D and 3D joints, head angles and tracking ids; MoveNet MultiPose and BlazePose GHUM 3D on burn (Metal, Vulkan, DX12, WebGPU, CPU) or Core ML on the Apple Neural Engine."
@@ -42,6 +42,9 @@ face = []
 blaze = []
 # Core ML backend (Apple: macOS 14+ / iOS 17+): Backend::Ane, MoveNet, the face net and BlazePose on the Neural Engine
 coreml = ["dep:cc"]
+# weights::ensure: download the model files native::files() (and with coreml, native::coreml_files()) from Partii's
+# model host into a per-user cache, sha256-checked (ureq + rustls, sha2)
+download = ["dep:ureq", "dep:sha2"]
 # internal modules public (doc-hidden) for this crate's own tests and benches; not a stable API
 internals = []
 # browser entry (src/web.rs, wasm32-unknown-unknown): Pose.load / run for the bench page and the pose Worker
@@ -59,6 +62,9 @@ wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 
 pollster = "0.4"
+# feature download (src/weights.rs): https client (rustls + ring, webpki-roots) and the sha256 check
+ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
+sha2 = { version = "0.10", optional = true }
 
 # macOS: burn's GPU kernels compiled by cubecl straight to Metal Shading Language (cubecl-wgpu `msl`) instead of WGSL
 # through naga. cubecl decides per adapter (Metal 3 family and a canary compile) and falls back to WGSL. M5, MoveNet
@@ -73,6 +79,22 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
 png = "0.18"
+# examples/bubbles only (a window and 2D drawing); never a dependency of the library. MIT OR Apache-2.0, no audio.
+macroquad = { version = "0.4.16", default-features = false }
+
+[[example]]
+name = "bubbles"
+path = "examples/bubbles/main.rs"
+required-features = ["camera", "download"]
+
+# the bubbles game logic (examples/bubbles/game.rs) with synthetic players: no window, no camera
+[[test]]
+name = "bubbles_game"
+
+# weights::ensure against the real model host (needs the network; BODY_TRACKING_NET_TEST=1, else it skips)
+[[test]]
+name = "weights_net"
+required-features = ["download"]
 
 [[example]]
 name = "quickstart"

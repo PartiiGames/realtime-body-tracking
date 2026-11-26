@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.2 (2026-11-26)
+
+Make a body game in 5 minutes: a complete example game and model files fetched for you.
+
+### Added
+- `examples/bubbles`: a small game (bubbles rise, hands pop them, up to 4 players with a colour and a score each) on
+  the camera with the skeleton drawn over the picture. `cargo run --release --example bubbles --features
+  camera,download` (macOS). The rules (`examples/bubbles/game.rs`) have no window and are tested on their own; with
+  `-- --headless <video>` the game runs on a video file with no window. The window crate (macroquad, MIT OR
+  Apache-2.0) is a dev-dependency only, never a dependency of the library.
+- Feature `download`: `weights::ensure(dir)` downloads the files `native::files()` lists from Partii's model host
+  (`https://api.partii.games/v1/ai/body-tracking/<sha256>/<name>`), checks each one's size and sha256 (a mismatch is
+  an error and the bytes are never kept), and caches them in a per-user directory, written atomically. Also
+  `weights::ensure_files` (your own list, a callback with each size before its download), `weights::missing`,
+  `weights::default_dir`, `weights::url`, `weights::sha256_file`, and with `coreml` `weights::ensure_coreml`
+  (downloads and unpacks this device's Core ML set for `CoreMlModels::from_dir`). New dependencies, only with the
+  feature: ureq (rustls), sha2.
+- README: "Make a game in 5 minutes".
+
 ## 0.2.1 (2026-11-26)
 
 ### Added
