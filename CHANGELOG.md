@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 (2026-11-26)
+
+### Added
+- Optional BlazePose heavy for the Core ML path (v2 set, macOS 15 / iOS 18): `native::coreml_files_opt_in(v2)` lists
+  `blaze_heavy_v2.mlpackage.zip` (28.2 MB, hosted beside the others; not in the default set, so download it on demand),
+  and `CoreMlModels::with_blaze(dir, BlazeVariant::Heavy)` picks it. Forward depth near true where lite shrinks it
+  (reach: elbow 1.1 of true, lite 0.6); about 1.0 ms per person on an M5's Neural Engine (lite 0.33). Same results as
+  the TFLite model within fp16 (world joints 1.6 mm p50 on real frames).
+- `native::BlazeVariant` (`Lite`, the default, and `Heavy`).
+
 ## 0.2.0 (2026-11-25)
 
 Faster Core ML (Apple Neural Engine) path: 4 people (body, 4 heads, 4 BlazePose 3D bodies) in about 5 ms per frame

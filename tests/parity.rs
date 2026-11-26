@@ -21,7 +21,7 @@ fn movenet_matches_onnx() {
     }
 }
 
-/// wgpu (WebGPU / Vulkan / Metal). Farm: lavapipe. Skipped unless POSE_GPU=1.
+/// wgpu (WebGPU / Vulkan / Metal). On CI: lavapipe (software Vulkan). Skipped unless POSE_GPU=1.
 #[cfg(feature = "gpu-core")]
 #[test]
 fn movenet_wgpu_matches_onnx() {

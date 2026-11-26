@@ -4,11 +4,12 @@ Usage: blaze_export.py <pose_landmarker_{lite,full,heavy}.task> <outdir> <varian
 Reads the TFLite flatbuffer directly (as face_export.py). Only the ops on the paths to the landmark outputs are kept:
   Identity [1,195] = 39 x (x, y, z, visibility, presence) in crop pixels (0..256),
   Identity_1 [1,1] = pose presence logit, Identity_4 [1,117] = 39 x (x, y, z) world metres (hip-centred).
-The segmentation (Identity_2) and heatmap (Identity_3) heads are pruned (they are the only RESIZE_BILINEAR users).
+The segmentation (Identity_2) and heatmap (Identity_3) heads are pruned. Heavy's landmark path also has 3 RESIZE_BILINEAR
+(2x, half-pixel centres): exported as resize2x (as MoveNet's).
 Graph on that path: CONV_2D / DEPTHWISE_CONV_2D (fused NONE or RELU6) / ADD (fused NONE or RELU6) / PAD (spatial,
-folded into the VALID conv that reads it) / MAX_POOL_2D / LOGISTIC / RESHAPE, plus DEQUANTIZE of the fp16 constants.
+folded into the VALID conv that reads it) / MAX_POOL_2D / LOGISTIC / RESHAPE / RESIZE_BILINEAR (heavy, 2x), plus DEQUANTIZE of the fp16 constants.
 Writes
-  blaze_<v>.spec.json        ops in NCHW terms (conv / add / pad / maxpool / sigmoid), tensor ids, the outputs
+  blaze_<v>.spec.json        ops in NCHW terms (conv / add / pad / padc / maxpool / sigmoid / resize2x), tensor ids, the outputs
   blaze_<v>.safetensors      f32 weights: conv OIHW, depthwise [C,1,kh,kw], bias [O]
   blaze_<v>_ref.safetensors  a deterministic input (u8 HWC), every output and checkpoint tensors t<id> (NCHW), from the
                              TFLite interpreter itself (the reference)
@@ -63,6 +64,9 @@ for k in sorted(need):
         consts[outs[0]] = const(ins[0]).astype(np.float32); continue
     if name == "PAD":
         p = const(ins[1]).tolist()
+        if p[0] == [0, 0] and p[1] == [0, 0] and p[2] == [0, 0] and p[3][0] == 0 and p[3][1] > 0:
+            # heavy: zero channels appended (the narrower branch of a residual ADD), as face_export.py's padc
+            ops.append(dict(op="padc", x=tid(ins[0]), c=int(p[3][1]))); ops[-1]["y"] = tid(outs[0]); continue
         assert p[0] == [0, 0] and p[3] == [0, 0], p
         user = [j for j in need if ins[0] is not None and outs[0] in raw[j][1]]
         if users[outs[0]] == 1 and raw[user[0]][0] in ("CONV_2D", "DEPTHWISE_CONV_2D"):
@@ -96,6 +100,10 @@ for k in sorted(need):
         ops.append(dict(op="maxpool", x=tid(ins[0]), k=[o.FilterHeight(), o.FilterWidth()], stride=[o.StrideH(), o.StrideW()]))
     elif name == "LOGISTIC":
         ops.append(dict(op="sigmoid", x=tid(ins[0])))
+    elif name == "RESIZE_BILINEAR":   # heavy only: its landmark path upsamples 8->16->32->64 (2x, half-pixel)
+        o = opts(op, tflite.ResizeBilinearOptions); hi, ho = shape(ins[0]), shape(outs[0])
+        assert not o.AlignCorners() and o.HalfPixelCenters() and ho[1] == 2 * hi[1] and ho[2] == 2 * hi[2], (hi, ho)
+        ops.append(dict(op="resize2x", x=tid(ins[0])))
     elif name == "RESHAPE":
         ids[outs[0]] = tid(ins[0]); continue    # [1,1,1,C] -> [1,C]: a view (outputs are flattened anyway)
     else:

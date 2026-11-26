@@ -1,4 +1,4 @@
-//! Native pose speed bench (posii pose-speed): per-stage ms on video frames held in memory (no decode in the timing),
+//! Native pose speed bench: per-stage ms on video frames held in memory (no decode in the timing),
 //! one person (the clip as is) or four (quad=1: four moments of the clip tiled 2x2 into one camera-size frame).
 //!   cargo run --release --features camera --example speed -- run <mp dir> <video> key=value..
 //!     frames=150 passes=2 side=256 half=0 pipe=0 quad=0 dw=auto|0|1 backend=gpu|cpu|auto|ane coreml=<dir> dump=<file>

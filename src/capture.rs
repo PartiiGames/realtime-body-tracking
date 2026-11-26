@@ -112,7 +112,7 @@ impl Camera {
         read_video(path, 1, |_| {})?; // fail here, not on the thread, if it can't be read
         let keep = Arc::new(Mailbox { m: Mutex::new(Slot::default()), cv: Condvar::new() });
         let mb = Arc::as_ptr(&keep);
-        let (stop, k2, p) = (Arc::new(AtomicBool::new(false)), keep.clone(), path.to_string());
+        let (stop, keep2, p) = (Arc::new(AtomicBool::new(false)), keep.clone(), path.to_string());
         let st = stop.clone();
         let th = std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
@@ -129,7 +129,7 @@ impl Camera {
                         std::thread::sleep(w.min(Duration::from_millis(5)));
                     }
                     last = f.t_ms;
-                    on_camera(Arc::as_ptr(&k2) as *mut c_void, f.px.as_ptr(), f.width, f.height, f.stride, base + f.t_ms);
+                    on_camera(Arc::as_ptr(&keep2) as *mut c_void, f.px.as_ptr(), f.width, f.height, f.stride, base + f.t_ms);
                     !st.load(Ordering::Relaxed)
                 });
                 if r.is_err() { break; }

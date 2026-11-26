@@ -71,6 +71,28 @@ const COREML_FILES_V2: [(&str, &str, u64); 3] = [
     ("blaze_lite_v2.mlpackage.zip", "155fa853eaebe921bd67efd500e7c640a536399834ef92ee693207b0e2020a46", 2_904_015),
 ];
 
+/// Optional Core ML models, not in the default set: download one only when the game asks for it. Empty for the v1 set.
+/// Now: blaze_heavy_v2 (BlazePose GHUM 3D heavy, Apache-2.0; multifunction b1/b4, macOS 15 / iOS 18): forward depth
+/// near true where lite shrinks it (reach: elbow 1.1 of true, lite 0.6), about 1.0 ms per person on an M5's Neural
+/// Engine (lite 0.33), 28 MB. Pick it with `CoreMlModels::with_blaze`.
+#[cfg(feature = "coreml")]
+pub fn coreml_files_opt_in(v2: bool) -> &'static [(&'static str, &'static str, u64)] {
+    if v2 { &COREML_FILES_OPT_IN_V2 } else { &[] }
+}
+#[cfg(feature = "coreml")]
+const COREML_FILES_OPT_IN_V2: [(&str, &str, u64); 1] =
+    [("blaze_heavy_v2.mlpackage.zip", "128fea50b6c120c875be131b40d80f9d320795b3547bbf039a0ff62bfd5b8357", 28_197_417)];
+
+/// The BlazePose landmark net for the 3D bodies (`Pose::world`) on Core ML.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BlazeVariant {
+    /// blaze_lite (the default set): fastest; forward depth of arms and legs comes out shrunk.
+    #[default]
+    Lite,
+    /// blaze_heavy (opt-in file, v2 set only): forward depth near true; about 3x lite's time on the Neural Engine.
+    Heavy,
+}
+
 /// Where the Core ML models are on disk (unzipped .mlpackage dirs or compiled .mlmodelc), for `Pose::new_with`.
 /// Ignored unless built with feature `coreml` on Apple.
 #[derive(Clone, Debug, Default)]
@@ -109,6 +131,20 @@ impl CoreMlModels {
                 cache_dir,
             }
         }
+    }
+
+    /// The same models with the BlazePose net `v`, its package(s) in `dir`: Heavy needs the v2 set (its file is in
+    /// `coreml_files_opt_in(true)`), so it is an error when `self` holds the v1 set.
+    pub fn with_blaze(mut self, dir: &std::path::Path, v: BlazeVariant) -> Result<CoreMlModels, String> {
+        let v2 = self.body.file_name().is_some_and(|n| n.to_string_lossy().starts_with("movenet_mp_v2"));
+        let pk = |n: &str| dir.join(format!("{n}.mlpackage"));
+        self.blaze = match (v, v2) {
+            (BlazeVariant::Lite, true) => vec![(1, pk("blaze_lite_v2")), (4, pk("blaze_lite_v2"))],
+            (BlazeVariant::Lite, false) => vec![(1, pk("blaze_lite_b1")), (4, pk("blaze_lite_b4"))],
+            (BlazeVariant::Heavy, true) => vec![(1, pk("blaze_heavy_v2")), (4, pk("blaze_heavy_v2"))],
+            (BlazeVariant::Heavy, false) => return Err("pose: BlazePose heavy needs the v2 Core ML set (macOS 15 / iOS 18)".into()),
+        };
+        Ok(self)
     }
 
     /// `from_files(dir, coreml_files(), ..)`: the set this device downloads.
@@ -1032,6 +1068,19 @@ mod tests {
                 assert!(names.contains(&p.file_name().unwrap().to_string_lossy().to_string()), "{p:?} not in set v2={v}");
             }
         }
+        // heavy: opt-in, v2 only, never in the default lists
+        assert_eq!(coreml_files_opt_in(true).len(), 1);
+        assert!(coreml_files_opt_in(false).is_empty());
+        assert!(coreml_files_for(true).iter().chain(coreml_files_for(false)).all(|(z, _, _)| !z.contains("heavy")));
+        let h = CoreMlModels::from_files(dir, coreml_files_for(true), None).with_blaze(dir, BlazeVariant::Heavy).unwrap();
+        assert_eq!(h.blaze, vec![(1, dir.join("blaze_heavy_v2.mlpackage")), (4, dir.join("blaze_heavy_v2.mlpackage"))]);
+        assert_eq!(h.body, v2.body);
+        assert_eq!(coreml_files_opt_in(true)[0].0.trim_end_matches(".zip"), "blaze_heavy_v2.mlpackage");
+        assert!(CoreMlModels::from_files(dir, coreml_files_for(false), None).with_blaze(dir, BlazeVariant::Heavy).is_err());
+        let l = h.clone().with_blaze(dir, BlazeVariant::Lite).unwrap();
+        assert_eq!(l.blaze, v2.blaze);
+        let l1 = CoreMlModels::from_files(dir, coreml_files_for(false), None).with_blaze(dir, BlazeVariant::Lite).unwrap();
+        assert_eq!(l1.blaze, v1.blaze);
         // the OS pick: this crate needs macOS 15+ for v2; on Apple the check must agree with coreml_files()
         assert_eq!(coreml_files().len(), if coreml_v2_supported() { 3 } else { 5 });
         #[cfg(target_os = "macos")]

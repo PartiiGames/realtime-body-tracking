@@ -131,7 +131,7 @@ fn arr<const N: usize>(v: &serde_json::Value) -> [usize; N] {
 
 #[cfg(feature = "vendor-kernels")]
 fn dw_gpu_wanted(dev: &Device, dw: Option<bool>) -> bool {
-    // per model: the caller's choice, else the process switch (on in wasm; natively opt-in, see burn_cubecl::kernel::dwconv_wgsl::wanted)
+    // per model: the caller's choice, else the process switch (on in wasm; natively WGSL_DWCONV=1)
     dw.unwrap_or_else(burn_cubecl::kernel::dwconv_wgsl::wanted) && format!("{dev:?}").to_lowercase().contains("wgpu")
 }
 #[cfg(not(feature = "vendor-kernels"))]

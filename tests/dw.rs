@@ -1,6 +1,6 @@
 //! The NHWC depthwise 3x3 WGSL kernel (vendor dwconv_wgsl via src/dw.rs) against burn's conv2d (groups = C) on the
 //! CPU (flex): odd sizes, stride 1 and 2, SAME_UPPER and symmetric pads, with and without bias and clip, and an input
-//! that is a slice of a bigger buffer (unaligned offset). Needs a GPU: POSE_GPU=1 MOTIONII_DWCONV=1.
+//! that is a slice of a bigger buffer (unaligned offset). Needs a GPU: POSE_GPU=1 WGSL_DWCONV=1.
 #![cfg(feature = "vendor-kernels")]
 use burn::tensor::module::conv2d;
 use burn::tensor::ops::ConvOptions;
@@ -13,8 +13,8 @@ fn data(n: usize, seed: u32) -> Vec<f32> {
 
 #[test]
 fn dw_kernel_matches_burn_conv() {
-    if std::env::var("POSE_GPU").is_err() || std::env::var("MOTIONII_DWCONV").as_deref() != Ok("1") {
-        eprintln!("skipped: set POSE_GPU=1 MOTIONII_DWCONV=1");
+    if std::env::var("POSE_GPU").is_err() || !burn_cubecl::kernel::dwconv_wgsl::wanted() {
+        eprintln!("skipped: set POSE_GPU=1 WGSL_DWCONV=1");
         return;
     }
     let gpu = Device::from(burn::backend::wgpu::WgpuDevice::default());

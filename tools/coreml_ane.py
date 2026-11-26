@@ -466,6 +466,29 @@ def pack_v2(mp, face, out, res):
             sha, nb = zip_dir(mf, mf + ".zip")
             res[name + ".mlpackage.zip"] = {"sha256": sha, "bytes": nb}
             log("pack", name, "(multifunction b1 b4)", sha, nb)
+            # BlazePose: the Core ML package (b1, on the ANE) against the TFLite interpreter's outputs on the export's
+            # reference crop: landmark x/y in crop px, world joints in mm
+            refp = os.path.join(blaze or "", name.replace("_v2", "") + "_ref.safetensors")
+            if blaze and name.startswith("blaze_") and os.path.exists(refp):
+                ref = read_st(refp)
+                x8 = ref["input_u8"].astype(np.float32)
+                if layout == "nhwc4":   # BGRA
+                    feed = {"x": np.concatenate([x8[..., [2, 1, 0]], np.full(x8.shape[:2] + (1,), 255.0, np.float32)], -1)[None]}
+                else:                   # NCHW RGB
+                    feed = {"x": np.ascontiguousarray(x8.transpose(2, 0, 1)[None])}
+                m = ct.models.MLModel(mf, compute_units=ct.ComputeUnit.CPU_AND_NE, function_name="b1")
+                o = m.predict(feed)
+                for nm in o:
+                    if "out_" + nm not in ref:
+                        continue
+                    a_, r_ = np.asarray(o[nm], np.float32).reshape(-1), ref["out_" + nm].reshape(-1)
+                    if a_.size == 195:      # 39 x (x, y, z, visibility, presence): x and y in crop px
+                        d = np.abs(a_.reshape(39, 5)[:, :2] - r_.reshape(39, 5)[:, :2]).reshape(-1); unit = "px"
+                    elif a_.size == 117:    # 39 x (x, y, z) world metres -> mm
+                        d = np.abs(a_ - r_) * 1000.0; unit = "mm"
+                    else:
+                        d = np.abs(a_ - r_); unit = "abs"
+                    log("parity coreml-vs-tflite", name, nm, unit, json.dumps({"p50": round(float(np.median(d)), 4), "p90": round(float(np.quantile(d, 0.9)), 4), "max": round(float(d.max()), 4)}))
             if os.environ.get("PLAN"):
                 for fn, b in (("b1", 1), ("b4", 4)):
                     m = ct.models.MLModel(mf, compute_units=ct.ComputeUnit.CPU_AND_NE, function_name=fn)
@@ -529,7 +552,42 @@ def pack(mp, face, out):
     json.dump(res, open(os.path.join(out, "pack.json"), "w"), indent=1)
 
 
+def abab(rounds, n, pkgs):
+    """ANE ms of multifunction crop packages (functions b1, b4), interleaved: every round runs every package and batch
+    in turn (n timed predictions after 10 warm-up each), with load1 and the top CPU process per round."""
+    import coremltools as ct
+    import subprocess
+    models = []
+    for p in pkgs:
+        nm = os.path.basename(p).replace(".mlpackage", "")
+        for fn, b in (("b1", 1), ("b4", 4)):
+            t = time.perf_counter()
+            m = ct.models.MLModel(p, compute_units=ct.ComputeUnit.CPU_AND_NE, function_name=fn)
+            spec_in = [b, 3, 256, 256]   # the shipped crop layout (NCHW RGB); a multifunction spec keeps inputs per function
+            feed = {"x": (np.random.default_rng(0).random(tuple(spec_in)) * 255).astype(np.float32)}
+            m.predict(feed)
+            log("load", nm, fn, "shape", list(spec_in), "ms", round((time.perf_counter() - t) * 1000))
+            models.append((nm, fn, m, feed))
+    allms = {}
+    for r in range(rounds):
+        load = os.getloadavg()[0]
+        top = subprocess.run(["ps", "-Ao", "pcpu=,comm=", "-r"], capture_output=True, text=True).stdout.splitlines()[:1]
+        for nm, fn, m, feed in models:
+            for _ in range(10):
+                m.predict(feed)
+            ms = []
+            for _ in range(n):
+                t = time.perf_counter(); m.predict(feed); ms.append((time.perf_counter() - t) * 1000)
+            allms.setdefault((nm, fn), []).extend(ms)
+            log("ABAB", f"r{r}", nm, fn, json.dumps({"p50": round(pct(ms, 0.5), 3), "p90": round(pct(ms, 0.9), 3)}), "load1", round(load, 2), "top", (top[0].strip()[:60] if top else ""))
+    for (nm, fn), ms in allms.items():
+        log("SUMMARY", nm, fn, json.dumps({"n": len(ms), "p50": round(pct(ms, 0.5), 3), "p90": round(pct(ms, 0.9), 3), "p99": round(pct(ms, 0.99), 3)}))
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "abab":
+        abab(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:])
+        sys.exit(0)
     if sys.argv[1] == "convert":
         convert(sys.argv[2], sys.argv[3], sys.argv[4])
     elif sys.argv[1] == "pack":

@@ -1,7 +1,7 @@
-# Blender (headless: Blender -b -P render_people.py -- <out_dir> <size> <glb> [<glb> ...]): render hlab bodies standing
+# Blender (headless: Blender -b -P render_people.py -- <out_dir> <size> <glb> [<glb> ...]): render humanoid character models standing
 # side by side, facing the camera, in their bind pose, into one square image for the pose parity check. Writes
 #   people.png, people.rgb (size*size*3 uint8, rows top-down) and people.json (projected COCO joints per body, pixels).
-# hlab renders are Partii-internal: keep them local (never commit, never upload). Cycles on the CPU, no window.
+# The character models are internal: keep the renders local (never commit, never upload). Cycles on the CPU, no window.
 import bpy, sys, json, math
 from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Vector

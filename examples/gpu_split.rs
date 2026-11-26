@@ -7,7 +7,7 @@
 //! Headless: frames come from a video file (AVAssetReader), no camera, no window.
 //!   cargo run --release --features camera,face --example gpu_split -- <mp dir> <video> <mode> [frames|secs] [hz] [side]
 //!     [faces] [face dir]
-//!   faces: face-landmark crops per frame after the body (0 = body only; 4 = Sterling's 4-person target). The test
+//!   faces: face-landmark crops per frame after the body (0 = body only; 4 = the 4-person target). The test
 //!   video has one dancer, so the first person's crop is used N times (same cost as N people: one batched forward).
 //!   mode split: `frames` frames as fast as possible, phases + window on alternate frames
 //!   mode kern:  `frames` frames with every kernel timed

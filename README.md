@@ -73,6 +73,15 @@ models are multifunction packages (batch 1 and 4 in one file, weights stored onc
 | [face_v2.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/6b721bf857d93d6e98e6ea012cc108b0ce7dd65fdc3530756a69abe85a0fc941/face_v2.mlpackage.zip) | `6b721bf857d93d6e98e6ea012cc108b0ce7dd65fdc3530756a69abe85a0fc941` | 2,780,183 |
 | [blaze_lite_v2.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/155fa853eaebe921bd67efd500e7c640a536399834ef92ee693207b0e2020a46/blaze_lite_v2.mlpackage.zip) | `155fa853eaebe921bd67efd500e7c640a536399834ef92ee693207b0e2020a46` | 2,904,015 |
 
+Optional (v2 only, not in the default set; `native::coreml_files_opt_in(true)`): BlazePose heavy, 28.2 MB. Download it on
+demand when a game asks for it, showing the size first. Its forward depth of arms and legs is near true where lite's
+shrinks (reach: elbow 1.1 of true, lite 0.6), at about 1.0 ms per person on an M5's Neural Engine (lite 0.33). Pick it with
+`CoreMlModels::with_blaze(dir, BlazeVariant::Heavy)`.
+
+| File | sha256 | Bytes |
+|---|---|---|
+| [blaze_heavy_v2.mlpackage.zip](https://api.partii.games/v1/ai/body-tracking/128fea50b6c120c875be131b40d80f9d320795b3547bbf039a0ff62bfd5b8357/blaze_heavy_v2.mlpackage.zip) | `128fea50b6c120c875be131b40d80f9d320795b3547bbf039a0ff62bfd5b8357` | 28,197,417 |
+
 Or make them yourself from Google's MoveNet MultiPose Lightning (Apache-2.0) with `tools/export.sh` (Python via uv:
 TFLite to ONNX to spec + safetensors). Check the sha256 either way.
 
